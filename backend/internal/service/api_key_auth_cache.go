@@ -108,6 +108,9 @@ type APIKeyAuthGroupSnapshot struct {
 	PeakStart          string  `json:"peak_start"`
 	PeakEnd            string  `json:"peak_end"`
 	PeakRateMultiplier float64 `json:"peak_rate_multiplier"`
+
+	// AutoModeClassifierModel 分组级 Claude Code auto mode 分类器模型改写目标（空 = 不改写）。
+	AutoModeClassifierModel string `json:"auto_mode_classifier_model,omitempty"`
 }
 
 // APIKeyAuthCacheEntry 缓存条目，支持负缓存

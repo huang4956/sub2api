@@ -1089,8 +1089,14 @@ func init() {
 	groupDescModelsListConfig := groupFields[43].Descriptor()
 	// group.DefaultModelsListConfig holds the default value on creation for the models_list_config field.
 	group.DefaultModelsListConfig = groupDescModelsListConfig.Default.(domain.GroupModelsListConfig)
+	// groupDescAutoModeClassifierModel is the schema descriptor for auto_mode_classifier_model field.
+	groupDescAutoModeClassifierModel := groupFields[44].Descriptor()
+	// group.DefaultAutoModeClassifierModel holds the default value on creation for the auto_mode_classifier_model field.
+	group.DefaultAutoModeClassifierModel = groupDescAutoModeClassifierModel.Default.(string)
+	// group.AutoModeClassifierModelValidator is a validator for the "auto_mode_classifier_model" field. It is called by the builders before save.
+	group.AutoModeClassifierModelValidator = groupDescAutoModeClassifierModel.Validators[0].(func(string) error)
 	// groupDescRpmLimit is the schema descriptor for rpm_limit field.
-	groupDescRpmLimit := groupFields[44].Descriptor()
+	groupDescRpmLimit := groupFields[45].Descriptor()
 	// group.DefaultRpmLimit holds the default value on creation for the rpm_limit field.
 	group.DefaultRpmLimit = groupDescRpmLimit.Default.(int)
 	idempotencyrecordMixin := schema.IdempotencyRecord{}.Mixin()
