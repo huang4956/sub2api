@@ -816,7 +816,9 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			weights.ErrorRate*errorFactor +
 			weights.TTFT*ttftFactor +
 			weights.Reset*resetFactor +
-			weights.QuotaHeadroom*quotaHeadroomFactor
+			weights.QuotaHeadroom*quotaHeadroomFactor +
+			weights.Quota5h*openAICodexQuotaHeadroomFactor(item.account, "5h", now) +
+			weights.Quota7d*openAICodexQuotaHeadroomFactor(item.account, "7d", now)
 	}
 	plan.candidates = candidates
 
@@ -1514,6 +1516,8 @@ func (s *OpenAIGatewayService) openAIWSSchedulerWeights() GatewayOpenAIWSSchedul
 			TTFT:          s.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.TTFT,
 			Reset:         s.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Reset,
 			QuotaHeadroom: s.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.QuotaHeadroom,
+			Quota5h:       s.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Quota5h,
+			Quota7d:       s.cfg.Gateway.OpenAIWS.SchedulerScoreWeights.Quota7d,
 		}
 	}
 	return GatewayOpenAIWSSchedulerScoreWeightsView{
@@ -1524,6 +1528,8 @@ func (s *OpenAIGatewayService) openAIWSSchedulerWeights() GatewayOpenAIWSSchedul
 		TTFT:          0.5,
 		Reset:         0.0,
 		QuotaHeadroom: 0.0,
+		Quota5h:       0.4,
+		Quota7d:       0.3,
 	}
 }
 
@@ -1536,6 +1542,8 @@ type GatewayOpenAIWSSchedulerScoreWeightsView struct {
 	// Reset 倾向「会话窗口最早重置」的账号；0 表示关闭（默认）。
 	Reset         float64
 	QuotaHeadroom float64
+	Quota5h       float64
+	Quota7d       float64
 }
 
 func openAIQuotaHeadroomFactor(account *Account, now time.Time) float64 {
@@ -1577,6 +1585,17 @@ func openAIQuotaWindowResetAny(extra map[string]any, now time.Time, windows ...s
 		}
 	}
 	return false
+}
+
+func openAICodexQuotaHeadroomFactor(account *Account, window string, now time.Time) float64 {
+	if account == nil {
+		return 0.5
+	}
+	utilization, ok := resolveOpenAIQuotaUtilization(account.Extra, window, now)
+	if !ok {
+		return 0.5
+	}
+	return 1 - clamp01(utilization)
 }
 
 func clamp01(value float64) float64 {
