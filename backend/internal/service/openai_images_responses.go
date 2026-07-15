@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1509,6 +1510,9 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesOAuth(
 	parsed *OpenAIImagesRequest,
 	channelMappedModel string,
 ) (*OpenAIForwardResult, error) {
+	if s.cfg != nil && s.cfg.Gateway.CodexNativeImagesEnabled {
+		return s.forwardOpenAIImagesOAuthNative(ctx, c, account, parsed, channelMappedModel)
+	}
 	startTime := time.Now()
 	requestModel := strings.TrimSpace(parsed.Model)
 	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
@@ -1733,4 +1737,178 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthResponseError(
 		ResponseHeaders:        headers,
 		RetryableOnSameAccount: account.IsPoolMode() && account.IsPoolModeRetryableStatus(upstreamErr.StatusCode),
 	}
+}
+
+// forwardOpenAIImagesOAuthNative forwards an OpenAI Images request to the native
+// Codex Images upstream (chatgpt.com/backend-api/codex/images/*) using the
+// account's OAuth token, instead of bridging it through the /responses
+// image_generation tool. The native endpoint preserves size/quality and returns
+// standard OpenAI Images JSON, which is passed through verbatim. Gated by
+// gateway.codex_native_images_enabled.
+func (s *OpenAIGatewayService) forwardOpenAIImagesOAuthNative(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	parsed *OpenAIImagesRequest,
+	channelMappedModel string,
+) (*OpenAIForwardResult, error) {
+	startTime := time.Now()
+	requestModel := strings.TrimSpace(parsed.Model)
+	if mapped := strings.TrimSpace(channelMappedModel); mapped != "" {
+		requestModel = mapped
+	}
+	if requestModel == "" {
+		requestModel = "gpt-image-2"
+	}
+	if err := validateOpenAIImagesModel(requestModel); err != nil {
+		return nil, err
+	}
+	upstreamModel := account.GetMappedModel(requestModel)
+	if err := validateOpenAIImagesModel(upstreamModel); err != nil {
+		return nil, err
+	}
+	logger.LegacyPrintf(
+		"service.openai_gateway",
+		"[OpenAI] Images native-codex routing request_model=%s upstream_model=%s endpoint=%s account_type=%s size=%q quality=%q output_format=%q n=%d uploads=%d",
+		requestModel, upstreamModel, parsed.Endpoint, account.Type,
+		parsed.Size, parsed.Quality, parsed.OutputFormat, parsed.N, len(parsed.Uploads),
+	)
+	var forwardBody []byte
+	var forwardContentType string
+	var err error
+	if parsed.Multipart {
+		// The native Codex Images upstream only accepts the JSON shape
+		// (images[].image_url etc.), while the OpenAI SDK submits /v1/images/edits
+		// as multipart/form-data. Convert uploads to data-URL JSON so both inbound
+		// content types work; JSON requests keep passing through verbatim.
+		forwardBody, err = buildOpenAINativeImagesJSONBody(parsed, upstreamModel)
+		forwardContentType = "application/json"
+	} else {
+		forwardBody, forwardContentType, err = rewriteOpenAIImagesModel(parsed.Body, parsed.ContentType, upstreamModel)
+	}
+	if err != nil {
+		return nil, err
+	}
+	upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, parsed.Stream)
+	defer releaseUpstreamCtx()
+
+	token, _, err := s.GetAccessToken(upstreamCtx, account)
+	if err != nil {
+		return nil, err
+	}
+	upstreamReq, err := s.buildOpenAICodexImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint, parsed.StickySessionSeed())
+	if err != nil {
+		return nil, err
+	}
+	return s.sendOpenAIImagesUpstream(upstreamCtx, c, account, upstreamReq, parsed, requestModel, upstreamModel, startTime)
+}
+
+// buildOpenAINativeImagesJSONBody converts a parsed multipart Images request
+// (the OpenAI SDK default for /v1/images/edits) into the JSON shape the native
+// Codex Images upstream expects: file uploads become images[].image_url /
+// mask.image_url base64 data URLs, scalar form fields map to their JSON keys.
+func buildOpenAINativeImagesJSONBody(parsed *OpenAIImagesRequest, upstreamModel string) ([]byte, error) {
+	payload := map[string]any{
+		"model":  upstreamModel,
+		"prompt": parsed.Prompt,
+	}
+	if len(parsed.Uploads) > 0 {
+		images := make([]map[string]string, 0, len(parsed.Uploads))
+		for _, upload := range parsed.Uploads {
+			dataURL := upload.ModerationDataURL()
+			if dataURL == "" {
+				return nil, fmt.Errorf("unsupported content type for uploaded image %q", upload.FieldName)
+			}
+			images = append(images, map[string]string{"image_url": dataURL})
+		}
+		payload["images"] = images
+	}
+	if parsed.MaskUpload != nil {
+		dataURL := parsed.MaskUpload.ModerationDataURL()
+		if dataURL == "" {
+			return nil, fmt.Errorf("unsupported content type for uploaded mask")
+		}
+		payload["mask"] = map[string]string{"image_url": dataURL}
+	}
+	if parsed.N > 0 {
+		payload["n"] = parsed.N
+	}
+	for key, value := range map[string]string{
+		"size":            parsed.Size,
+		"quality":         parsed.Quality,
+		"background":      parsed.Background,
+		"output_format":   parsed.OutputFormat,
+		"moderation":      parsed.Moderation,
+		"input_fidelity":  parsed.InputFidelity,
+		"style":           parsed.Style,
+		"response_format": parsed.ResponseFormat,
+	} {
+		if v := strings.TrimSpace(value); v != "" {
+			payload[key] = v
+		}
+	}
+	if parsed.OutputCompression != nil {
+		payload["output_compression"] = *parsed.OutputCompression
+	}
+	if parsed.PartialImages != nil {
+		payload["partial_images"] = *parsed.PartialImages
+	}
+	if parsed.Stream {
+		payload["stream"] = true
+	}
+	return json.Marshal(payload)
+}
+
+// buildOpenAICodexImagesRequest builds a native Codex Images upstream request for
+// an OAuth account, mirroring the OAuth header block from buildUpstreamRequest.
+// The native endpoint expects an OpenAI-Images-shaped JSON (or multipart for
+// edits) body and returns standard OpenAI Images JSON, so Accept is
+// application/json rather than text/event-stream.
+func (s *OpenAIGatewayService) buildOpenAICodexImagesRequest(
+	ctx context.Context,
+	c *gin.Context,
+	account *Account,
+	body []byte,
+	contentType string,
+	token string,
+	endpoint string,
+	sessionSeed string,
+) (*http.Request, error) {
+	targetURL := chatgptCodexImagesGenerationsURL
+	if endpoint == openAIImagesEditsEndpoint {
+		targetURL = chatgptCodexImagesEditsURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(WithHTTPUpstreamProfile(req.Context(), HTTPUpstreamProfileOpenAI))
+	req.Header.Set("authorization", "Bearer "+token)
+	// ChatGPT internal API requires Host + chatgpt-account-id (same as /responses),
+	// and the FedRAMP marker for FedRAMP-enabled accounts. Reuse the shared helper so
+	// the OAuth header block stays in sync with buildUpstreamRequest.
+	req.Host = "chatgpt.com"
+	setOpenAIChatGPTAccountHeaders(req.Header, account)
+	// ponytail: reuse the originator the proven /responses codex path uses (honors
+	// a client-supplied originator header, else codex_cli_rs). Override via the
+	// originator request header if the native endpoint rejects it.
+	req.Header.Set("originator", resolveOpenAIUpstreamOriginator(c, true))
+	if seed := strings.TrimSpace(sessionSeed); seed != "" {
+		req.Header.Set("session_id", isolateOpenAISessionID(getAPIKeyIDFromContext(c), seed))
+	}
+	if contentType = strings.TrimSpace(contentType); contentType != "" {
+		req.Header.Set("content-type", contentType)
+	} else {
+		req.Header.Set("content-type", "application/json")
+	}
+	req.Header.Set("accept", "application/json")
+
+	if customUA := account.GetOpenAIUserAgent(); customUA != "" {
+		req.Header.Set("user-agent", customUA)
+	}
+	if s.cfg != nil && s.cfg.Gateway.ForceCodexCLI {
+		req.Header.Set("user-agent", codexCLIUserAgent)
+	}
+	s.overrideBrowserUserAgent(ctx, account, req)
+	return req, nil
 }
