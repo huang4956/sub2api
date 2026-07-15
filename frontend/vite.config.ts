@@ -71,6 +71,12 @@ export default defineConfig(({ mode }) => {
          */
         manualChunks(id: string) {
           if (id.includes('node_modules')) {
+            // Payment SDKs must stay out of initial vendor chunks. Stripe's
+            // runtime is requested only after the user enters its payment flow.
+            if (id.includes('/@stripe/stripe-js/')) {
+              return 'vendor-stripe'
+            }
+
             // Vue 核心库
             if (
               id.includes('/vue/') ||
