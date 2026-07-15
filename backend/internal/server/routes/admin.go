@@ -74,6 +74,9 @@ func RegisterAdminRoutes(
 		// 系统管理
 		registerSystemRoutes(admin, h)
 
+		// 多机部署状态
+		registerClusterRoutes(admin, h)
+
 		// 订阅管理
 		registerSubscriptionRoutes(admin, h)
 
@@ -106,6 +109,13 @@ func RegisterAdminRoutes(
 
 		// 邀请返利（专属用户管理）
 		registerAffiliateRoutes(admin, h)
+	}
+}
+
+func registerClusterRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
+	cluster := admin.Group("/cluster")
+	{
+		cluster.GET("/status", h.Admin.Cluster.GetStatus)
 	}
 }
 

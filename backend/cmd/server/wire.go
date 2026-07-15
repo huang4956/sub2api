@@ -110,6 +110,7 @@ func provideCleanup(
 	dashboardAggregation *service.DashboardAggregationService,
 	deferred *service.DeferredService,
 	timingWheel *service.TimingWheelService,
+	cluster *service.ClusterService,
 ) func() {
 	return func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -122,6 +123,12 @@ func provideCleanup(
 
 		// 应用层清理步骤可并行执行，基础设施资源（Redis/Ent）最后按顺序关闭。
 		parallelSteps := []cleanupStep{
+			{"ClusterService", func() error {
+				if cluster != nil {
+					cluster.Stop()
+				}
+				return nil
+			}},
 			{"ContentModerationService", func() error {
 				if contentModeration != nil {
 					contentModeration.Stop()
