@@ -209,12 +209,27 @@ func apiKeyAuthWithSubscription(apiKeyService *service.APIKeyService, subscripti
 					status := 403
 					if errors.Is(validateErr, service.ErrDailyLimitExceeded) ||
 						errors.Is(validateErr, service.ErrWeeklyLimitExceeded) ||
-						errors.Is(validateErr, service.ErrMonthlyLimitExceeded) {
+						errors.Is(validateErr, service.ErrMonthlyLimitExceeded) ||
+						errors.Is(validateErr, service.ErrTotalLimitExceeded) {
 						code = "USAGE_LIMIT_EXCEEDED"
 						status = 429
 					}
 					AbortWithError(c, status, code, validateErr.Error())
 					return
+				}
+				if apiKey.Group != nil && apiKey.Group.IsTotalQuotaSubscriptionType() {
+					if snapshot, err := subscriptionService.BuildTotalQuotaSpendSnapshot(c.Request.Context(), subscription); err != nil {
+						code := "SUBSCRIPTION_INVALID"
+						status := 403
+						if errors.Is(err, service.ErrTotalLimitExceeded) {
+							code = "USAGE_LIMIT_EXCEEDED"
+							status = 429
+						}
+						AbortWithError(c, status, code, err.Error())
+						return
+					} else if snapshot != nil {
+						c.Request = c.Request.WithContext(service.WithTotalQuotaSpendSnapshot(c.Request.Context(), snapshot))
+					}
 				}
 			} else {
 				// 非订阅模式 或 订阅模式但 subscriptionService 未注入：回退到余额检查

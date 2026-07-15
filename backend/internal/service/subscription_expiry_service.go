@@ -24,6 +24,8 @@ const (
 	subscriptionExpiryReminderLeaderLockTTL = 5 * time.Minute
 )
 
+const subscriptionQuotaEventCleanupBatchSize = 1000
+
 // SubscriptionExpiryService periodically updates expired subscription status.
 type SubscriptionExpiryService struct {
 	userSubRepo              UserSubscriptionRepository
@@ -111,11 +113,44 @@ func (s *SubscriptionExpiryService) runOnce() {
 	if updated > 0 {
 		log.Printf("[SubscriptionExpiry] Updated %d expired subscriptions", updated)
 	}
+	if !s.cleanupExpiredQuotaEvents(ctx) || ctx.Err() != nil {
+		return
+	}
 	s.sendExpiryReminders(ctx)
 }
 
+func (s *SubscriptionExpiryService) cleanupExpiredQuotaEvents(ctx context.Context) bool {
+	if s == nil || s.userSubRepo == nil {
+		return true
+	}
+	cleanupBefore := time.Now().UTC()
+	var deletedTotal int64
+	for {
+		if err := ctx.Err(); err != nil {
+			if deletedTotal > 0 {
+				log.Printf("[SubscriptionExpiry] Deleted %d expired quota events before stop", deletedTotal)
+			}
+			return false
+		}
+
+		deleted, err := s.userSubRepo.DeleteExpiredQuotaEventsBatch(ctx, cleanupBefore, subscriptionQuotaEventCleanupBatchSize)
+		if err != nil {
+			log.Printf("[SubscriptionExpiry] Delete expired quota events failed: %v", err)
+			return false
+		}
+		if deleted == 0 {
+			break
+		}
+		deletedTotal += deleted
+	}
+	if deletedTotal > 0 {
+		log.Printf("[SubscriptionExpiry] Deleted %d expired quota events", deletedTotal)
+	}
+	return true
+}
+
 func (s *SubscriptionExpiryService) sendExpiryReminders(ctx context.Context) {
-	if s == nil || s.userSubRepo == nil || s.notificationEmailService == nil {
+	if s == nil || s.userSubRepo == nil || s.notificationEmailService == nil || ctx.Err() != nil {
 		return
 	}
 	if !s.expiryReminderEnabled(ctx) {
@@ -130,6 +165,9 @@ func (s *SubscriptionExpiryService) sendExpiryReminders(ctx context.Context) {
 	}
 	defer release()
 	for page := 1; ; page++ {
+		if ctx.Err() != nil {
+			return
+		}
 		subs, pag, err := s.userSubRepo.List(ctx, pagination.PaginationParams{Page: page, PageSize: 200}, nil, nil, SubscriptionStatusActive, "", "expires_at", "asc")
 		if err != nil {
 			log.Printf("[SubscriptionExpiry] List active subscriptions for reminder failed: %v", err)

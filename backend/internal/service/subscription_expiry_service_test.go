@@ -11,51 +11,18 @@ import (
 )
 
 type subscriptionExpiryRepoStub struct {
-	listCalls int
-}
+	userSubRepoNoop
 
-func (r *subscriptionExpiryRepoStub) Create(context.Context, *UserSubscription) error {
-	return nil
-}
+	updateResult int64
+	updateErr    error
+	deleteErr    error
 
-func (r *subscriptionExpiryRepoStub) GetByID(context.Context, int64) (*UserSubscription, error) {
-	return nil, ErrSubscriptionNotFound
-}
-
-func (r *subscriptionExpiryRepoStub) GetByIDIncludeDeleted(context.Context, int64) (*UserSubscription, error) {
-	return nil, ErrSubscriptionNotFound
-}
-
-func (r *subscriptionExpiryRepoStub) GetByUserIDAndGroupID(context.Context, int64, int64) (*UserSubscription, error) {
-	return nil, ErrSubscriptionNotFound
-}
-
-func (r *subscriptionExpiryRepoStub) GetActiveByUserIDAndGroupID(context.Context, int64, int64) (*UserSubscription, error) {
-	return nil, ErrSubscriptionNotFound
-}
-
-func (r *subscriptionExpiryRepoStub) Update(context.Context, *UserSubscription) error {
-	return nil
-}
-
-func (r *subscriptionExpiryRepoStub) Delete(context.Context, int64) error {
-	return nil
-}
-
-func (r *subscriptionExpiryRepoStub) Restore(context.Context, int64, string) (*UserSubscription, error) {
-	return nil, ErrSubscriptionNotFound
-}
-
-func (r *subscriptionExpiryRepoStub) ListByUserID(context.Context, int64) ([]UserSubscription, error) {
-	return nil, nil
-}
-
-func (r *subscriptionExpiryRepoStub) ListActiveByUserID(context.Context, int64) ([]UserSubscription, error) {
-	return nil, nil
-}
-
-func (r *subscriptionExpiryRepoStub) ListByGroupID(context.Context, int64, pagination.PaginationParams) ([]UserSubscription, *pagination.PaginationResult, error) {
-	return nil, nil, nil
+	batchUpdateCalls int
+	deleteCalls      int
+	deleteResults    []int64
+	deleteCutoffs    []time.Time
+	deleteLimits     []int
+	listCalls        int
 }
 
 func (r *subscriptionExpiryRepoStub) List(context.Context, pagination.PaginationParams, *int64, *int64, string, string, string, string) ([]UserSubscription, *pagination.PaginationResult, error) {
@@ -108,7 +75,23 @@ func (r *subscriptionExpiryRepoStub) IncrementUsage(context.Context, int64, floa
 }
 
 func (r *subscriptionExpiryRepoStub) BatchUpdateExpiredStatus(context.Context) (int64, error) {
-	return 0, nil
+	r.batchUpdateCalls++
+	return r.updateResult, r.updateErr
+}
+
+func (r *subscriptionExpiryRepoStub) DeleteExpiredQuotaEventsBatch(_ context.Context, now time.Time, limit int) (int64, error) {
+	r.deleteCalls++
+	r.deleteCutoffs = append(r.deleteCutoffs, now)
+	r.deleteLimits = append(r.deleteLimits, limit)
+	if r.deleteErr != nil {
+		return 0, r.deleteErr
+	}
+	if len(r.deleteResults) == 0 {
+		return 0, nil
+	}
+	result := r.deleteResults[0]
+	r.deleteResults = r.deleteResults[1:]
+	return result, nil
 }
 
 type subscriptionExpirySettingRepoStub struct {
@@ -149,6 +132,32 @@ func (r *subscriptionExpirySettingRepoStub) GetAll(context.Context) (map[string]
 
 func (r *subscriptionExpirySettingRepoStub) Delete(context.Context, string) error {
 	return nil
+}
+
+func TestSubscriptionExpiryServiceRunOnce_CleansExpiredQuotaEventsInBatches(t *testing.T) {
+	repo := &subscriptionExpiryRepoStub{
+		updateResult: 1,
+		deleteResults: []int64{
+			2,
+			1,
+			0,
+		},
+	}
+	svc := NewSubscriptionExpiryService(repo, time.Minute)
+
+	svc.runOnce()
+
+	require.Equal(t, 1, repo.batchUpdateCalls)
+	require.Equal(t, 3, repo.deleteCalls)
+	require.Len(t, repo.deleteCutoffs, 3)
+	require.Equal(t, []int{
+		subscriptionQuotaEventCleanupBatchSize,
+		subscriptionQuotaEventCleanupBatchSize,
+		subscriptionQuotaEventCleanupBatchSize,
+	}, repo.deleteLimits)
+	for i := 1; i < len(repo.deleteCutoffs); i++ {
+		require.True(t, repo.deleteCutoffs[i].Equal(repo.deleteCutoffs[0]), "cleanup cutoff should stay stable within one run")
+	}
 }
 
 func TestSubscriptionExpiryService_ExpiryReminderEnabledDefaultsToTrue(t *testing.T) {
