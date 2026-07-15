@@ -93,6 +93,7 @@ type AuthSourceDefaultSettings struct {
 	LinuxDo                      ProviderDefaultGrantSettings
 	OIDC                         ProviderDefaultGrantSettings
 	WeChat                       ProviderDefaultGrantSettings
+	WeCom                        ProviderDefaultGrantSettings
 	GitHub                       ProviderDefaultGrantSettings
 	Google                       ProviderDefaultGrantSettings
 	DingTalk                     ProviderDefaultGrantSettings
@@ -148,6 +149,15 @@ var (
 		grantOnFirstBind: SettingKeyAuthSourceDefaultWeChatGrantOnFirstBind,
 		platformQuotas:   SettingKeyAuthSourcePlatformQuotas("wechat"),
 	}
+	weComAuthSourceDefaultKeys = authSourceDefaultKeySet{
+		source:           "wecom",
+		balance:          SettingKeyAuthSourceDefaultWeComBalance,
+		concurrency:      SettingKeyAuthSourceDefaultWeComConcurrency,
+		subscriptions:    SettingKeyAuthSourceDefaultWeComSubscriptions,
+		grantOnSignup:    SettingKeyAuthSourceDefaultWeComGrantOnSignup,
+		grantOnFirstBind: SettingKeyAuthSourceDefaultWeComGrantOnFirstBind,
+		platformQuotas:   SettingKeyAuthSourcePlatformQuotas("wecom"),
+	}
 	gitHubAuthSourceDefaultKeys = authSourceDefaultKeySet{
 		source:           "github",
 		balance:          SettingKeyAuthSourceDefaultGitHubBalance,
@@ -183,6 +193,8 @@ const (
 	defaultWeChatConnectMode     = "open"
 	defaultWeChatConnectScopes   = "snsapi_login"
 	defaultWeChatConnectFrontend = "/auth/wechat/callback"
+	defaultWeComOAuthScope       = "snsapi_base"
+	defaultWeComOAuthFrontend    = "/auth/wecom/callback"
 	defaultGitHubOAuthAuthorize  = "https://github.com/login/oauth/authorize"
 	defaultGitHubOAuthToken      = "https://github.com/login/oauth/access_token"
 	defaultGitHubOAuthUserInfo   = "https://api.github.com/user"

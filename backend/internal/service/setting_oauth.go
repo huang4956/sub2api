@@ -72,6 +72,15 @@ func normalizeWeChatConnectScopeSetting(raw, mode string) string {
 	}
 }
 
+func normalizeWeComOAuthScope(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "snsapi_privateinfo":
+		return "snsapi_privateinfo"
+	default:
+		return defaultWeComOAuthScope
+	}
+}
+
 func parseWeChatConnectCapabilitySettings(settings map[string]string, enabled bool, mode string) (bool, bool, bool) {
 	mode = normalizeWeChatConnectModeSetting(mode)
 	rawOpen, hasOpen := settings[SettingKeyWeChatConnectOpenEnabled]
@@ -214,6 +223,22 @@ func (s *SettingService) effectiveWeChatConnectOAuthConfig(settings map[string]s
 		Scopes:              normalizeWeChatConnectScopeSetting(firstNonEmpty(settings[SettingKeyWeChatConnectScopes], base.Scopes), mode),
 		RedirectURL:         strings.TrimSpace(firstNonEmpty(settings[SettingKeyWeChatConnectRedirectURL], base.RedirectURL)),
 		FrontendRedirectURL: strings.TrimSpace(firstNonEmpty(settings[SettingKeyWeChatConnectFrontendRedirectURL], base.FrontendRedirectURL, defaultWeChatConnectFrontend)),
+	}
+}
+
+func (s *SettingService) effectiveWeComOAuthConfig(settings map[string]string) WeComOAuthConfig {
+	enabled := false
+	if raw, ok := settings[SettingKeyWeComOAuthEnabled]; ok {
+		enabled = strings.TrimSpace(raw) == "true"
+	}
+	return WeComOAuthConfig{
+		Enabled:             enabled,
+		CorpID:              strings.TrimSpace(settings[SettingKeyWeComOAuthCorpID]),
+		AgentID:             strings.TrimSpace(settings[SettingKeyWeComOAuthAgentID]),
+		Secret:              strings.TrimSpace(settings[SettingKeyWeComOAuthSecret]),
+		Scope:               normalizeWeComOAuthScope(settings[SettingKeyWeComOAuthScope]),
+		RedirectURL:         strings.TrimSpace(settings[SettingKeyWeComOAuthRedirectURL]),
+		FrontendRedirectURL: strings.TrimSpace(firstNonEmpty(settings[SettingKeyWeComOAuthFrontendRedirectURL], defaultWeComOAuthFrontend)),
 	}
 }
 

@@ -79,6 +79,13 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyWeChatConnectScopes:                       "snsapi_login",
 		SettingKeyWeChatConnectRedirectURL:                  "",
 		SettingKeyWeChatConnectFrontendRedirectURL:          defaultWeChatConnectFrontend,
+		SettingKeyWeComOAuthEnabled:                         "false",
+		SettingKeyWeComOAuthCorpID:                          "",
+		SettingKeyWeComOAuthAgentID:                         "",
+		SettingKeyWeComOAuthSecret:                          "",
+		SettingKeyWeComOAuthScope:                           defaultWeComOAuthScope,
+		SettingKeyWeComOAuthRedirectURL:                     "",
+		SettingKeyWeComOAuthFrontendRedirectURL:             defaultWeComOAuthFrontend,
 		SettingKeyGitHubOAuthEnabled:                        "false",
 		SettingKeyGitHubOAuthClientID:                       "",
 		SettingKeyGitHubOAuthClientSecret:                   "",
@@ -139,6 +146,11 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyAuthSourceDefaultWeChatSubscriptions:      "[]",
 		SettingKeyAuthSourceDefaultWeChatGrantOnSignup:      "false",
 		SettingKeyAuthSourceDefaultWeChatGrantOnFirstBind:   "false",
+		SettingKeyAuthSourceDefaultWeComBalance:             "0",
+		SettingKeyAuthSourceDefaultWeComConcurrency:         "5",
+		SettingKeyAuthSourceDefaultWeComSubscriptions:       "[]",
+		SettingKeyAuthSourceDefaultWeComGrantOnSignup:       "false",
+		SettingKeyAuthSourceDefaultWeComGrantOnFirstBind:    "false",
 		SettingKeyAuthSourceDefaultGitHubBalance:            "0",
 		SettingKeyAuthSourceDefaultGitHubConcurrency:        "5",
 		SettingKeyAuthSourceDefaultGitHubSubscriptions:      "[]",
@@ -672,6 +684,16 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 	result.WeChatConnectScopes = weChatEffective.Scopes
 	result.WeChatConnectRedirectURL = weChatEffective.RedirectURL
 	result.WeChatConnectFrontendRedirectURL = weChatEffective.FrontendRedirectURL
+
+	weComEffective := s.effectiveWeComOAuthConfig(settings)
+	result.WeComOAuthEnabled = weComEffective.Enabled
+	result.WeComOAuthCorpID = weComEffective.CorpID
+	result.WeComOAuthAgentID = weComEffective.AgentID
+	result.WeComOAuthSecret = weComEffective.Secret
+	result.WeComOAuthSecretConfigured = weComEffective.Secret != ""
+	result.WeComOAuthScope = weComEffective.Scope
+	result.WeComOAuthRedirectURL = weComEffective.RedirectURL
+	result.WeComOAuthFrontendRedirectURL = weComEffective.FrontendRedirectURL
 
 	// Model fallback settings
 	result.EnableModelFallback = settings[SettingKeyEnableModelFallback] == "true"

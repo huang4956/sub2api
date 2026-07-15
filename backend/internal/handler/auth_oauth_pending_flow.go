@@ -75,6 +75,10 @@ type createPendingOAuthAccountRequest struct {
 	AdoptAvatar      *bool  `json:"adopt_avatar,omitempty"`
 }
 
+type createPendingOAuthAccountOptions struct {
+	TrustEnteredEmail bool
+}
+
 type sendPendingOAuthVerifyCodeRequest struct {
 	Email             string `json:"email" binding:"required,email"`
 	TurnstileToken    string `json:"turnstile_token,omitempty"`
@@ -233,7 +237,7 @@ func (h *AuthHandler) createOAuthPendingSession(c *gin.Context, payload oauthPen
 	}
 
 	localFlowState := map[string]any{
-		oauthCompletionResponseKey: payload.CompletionResponse,
+		oauthCompletionResponseKey: scrubPendingOAuthCompletionResponseForStorage(payload.CompletionResponse),
 	}
 	if promoCode := readOAuthPromoCode(c); promoCode != "" {
 		localFlowState[oauthPromoCodeStateKey] = promoCode
@@ -289,6 +293,14 @@ func clonePendingMap(values map[string]any) map[string]any {
 		cloned[key] = value
 	}
 	return cloned
+}
+
+func scrubPendingOAuthCompletionResponseForStorage(payload map[string]any) map[string]any {
+	scrubbed := clonePendingMap(payload)
+	for _, key := range []string{"access_token", "refresh_token", "expires_in", "token_type"} {
+		delete(scrubbed, key)
+	}
+	return scrubbed
 }
 
 func mergePendingCompletionResponse(session *dbent.PendingAuthSession, overrides map[string]any) map[string]any {
@@ -700,7 +712,7 @@ func updatePendingOAuthSessionProgress(
 	}
 
 	localFlowState := clonePendingMap(session.LocalFlowState)
-	localFlowState[oauthCompletionResponseKey] = clonePendingMap(completionResponse)
+	localFlowState[oauthCompletionResponseKey] = scrubPendingOAuthCompletionResponseForStorage(completionResponse)
 
 	update := client.PendingAuthSession.UpdateOneID(session.ID).
 		SetIntent(strings.TrimSpace(intent)).
@@ -1435,7 +1447,15 @@ func (h *AuthHandler) shouldSkipPendingOAuthAdoptionPrompt(
 		return false, nil
 	}
 
-	return pendingOAuthIdentityExistsForUser(ctx, h.entClient(), session, *session.TargetUserID)
+	identityExists, err := pendingOAuthIdentityExistsForUser(ctx, h.entClient(), session, *session.TargetUserID)
+	if err != nil || identityExists {
+		return identityExists, err
+	}
+	if strings.EqualFold(strings.TrimSpace(session.ProviderType), "wecom") &&
+		strings.TrimSpace(session.ResolvedEmail) != "" {
+		return true, nil
+	}
+	return false, nil
 }
 
 func readPendingOAuthBrowserSession(c *gin.Context, h *AuthHandler) (*service.AuthPendingIdentityService, *dbent.PendingAuthSession, func(), error) {
@@ -1701,6 +1721,14 @@ func respondPendingOAuthBindingApplyError(c *gin.Context, err error) {
 }
 
 func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string) {
+	h.createPendingOAuthAccountWithOptions(c, provider, createPendingOAuthAccountOptions{})
+}
+
+func (h *AuthHandler) createPendingOAuthAccountWithOptions(
+	c *gin.Context,
+	provider string,
+	options createPendingOAuthAccountOptions,
+) {
 	var req createPendingOAuthAccountRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
@@ -1755,14 +1783,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 
-	tokenPair, user, err := h.authService.RegisterOAuthEmailAccount(
-		c.Request.Context(),
-		email,
-		req.Password,
-		strings.TrimSpace(req.VerifyCode),
-		strings.TrimSpace(req.InvitationCode),
-		strings.TrimSpace(session.ProviderType),
-	)
+	tokenPair, user, err := h.registerPendingOAuthAccount(c, session, req, email, options)
 	if err != nil {
 		if errors.Is(err, service.ErrEmailExists) {
 			existingUser, lookupErr := findUserByNormalizedEmail(c.Request.Context(), client, email)
@@ -1880,6 +1901,32 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 	h.maybeSyncDingTalkAfterRegistration(c.Request.Context(), session, user.ID)
 	clearCookies()
 	writeOAuthTokenPairResponse(c, tokenPair)
+}
+
+func (h *AuthHandler) registerPendingOAuthAccount(
+	c *gin.Context,
+	session *dbent.PendingAuthSession,
+	req createPendingOAuthAccountRequest,
+	email string,
+	options createPendingOAuthAccountOptions,
+) (*service.TokenPair, *service.User, error) {
+	if options.TrustEnteredEmail {
+		return h.authService.RegisterVerifiedOAuthEmailAccount(
+			c.Request.Context(),
+			email,
+			req.Password,
+			strings.TrimSpace(req.InvitationCode),
+			strings.TrimSpace(session.ProviderType),
+		)
+	}
+	return h.authService.RegisterOAuthEmailAccount(
+		c.Request.Context(),
+		email,
+		req.Password,
+		strings.TrimSpace(req.VerifyCode),
+		strings.TrimSpace(req.InvitationCode),
+		strings.TrimSpace(session.ProviderType),
+	)
 }
 
 // ExchangePendingOAuthCompletion redeems a pending OAuth browser session into a frontend-safe payload.

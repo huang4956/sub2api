@@ -394,6 +394,11 @@ func (s *stubAdminService) GetAccount(ctx context.Context, id int64) (*service.A
 	if s.getAccountResult != nil {
 		return s.getAccountResult, nil
 	}
+	for i := range s.accounts {
+		if s.accounts[i].ID == id {
+			return &s.accounts[i], nil
+		}
+	}
 	account := service.Account{ID: id, Name: "account", Status: service.StatusActive}
 	return &account, nil
 }
@@ -401,8 +406,18 @@ func (s *stubAdminService) GetAccount(ctx context.Context, id int64) (*service.A
 func (s *stubAdminService) GetAccountsByIDs(ctx context.Context, ids []int64) ([]*service.Account, error) {
 	out := make([]*service.Account, 0, len(ids))
 	for _, id := range ids {
-		account := service.Account{ID: id, Name: "account", Status: service.StatusActive}
-		out = append(out, &account)
+		found := false
+		for i := range s.accounts {
+			if s.accounts[i].ID == id {
+				out = append(out, &s.accounts[i])
+				found = true
+				break
+			}
+		}
+		if !found {
+			account := service.Account{ID: id, Name: "account", Status: service.StatusActive}
+			out = append(out, &account)
+		}
 	}
 	return out, nil
 }
@@ -550,8 +565,30 @@ func (s *stubAdminService) GetProxiesByIDs(ctx context.Context, ids []int64) ([]
 func (s *stubAdminService) CreateProxy(ctx context.Context, input *service.CreateProxyInput) (*service.Proxy, error) {
 	s.mu.Lock()
 	s.createdProxies = append(s.createdProxies, input)
+	id := int64(400 + len(s.createdProxies) - 1)
 	s.mu.Unlock()
-	proxy := service.Proxy{ID: 400, Name: input.Name, Status: service.StatusActive}
+	expiryWarnDays := 7
+	if input.ExpiryWarnDays.Set {
+		expiryWarnDays = input.ExpiryWarnDays.Value
+	}
+	proxy := service.Proxy{
+		ID:             id,
+		Name:           input.Name,
+		Protocol:       input.Protocol,
+		Host:           input.Host,
+		Port:           input.Port,
+		Username:       input.Username,
+		Password:       input.Password,
+		BasePath:       input.BasePath,
+		Status:         service.StatusActive,
+		ExpiresAt:      input.ExpiresAt,
+		FallbackMode:   input.FallbackMode,
+		BackupProxyID:  input.BackupProxyID,
+		ExpiryWarnDays: expiryWarnDays,
+	}
+	if proxy.FallbackMode == "" {
+		proxy.FallbackMode = service.FallbackModeNone
+	}
 	return &proxy, nil
 }
 
@@ -576,7 +613,7 @@ func (s *stubAdminService) GetProxyAccounts(ctx context.Context, proxyID int64) 
 	return []service.ProxyAccountSummary{{ID: 1, Name: "account"}}, nil
 }
 
-func (s *stubAdminService) CheckProxyExists(ctx context.Context, host string, port int, username, password string) (bool, error) {
+func (s *stubAdminService) CheckProxyExists(ctx context.Context, host string, port int, username, password, basePath string) (bool, error) {
 	return false, nil
 }
 

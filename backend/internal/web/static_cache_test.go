@@ -52,7 +52,23 @@ func TestApplyStaticAssetCacheHeaders(t *testing.T) {
 		assert.Equal(t, staticAssetsCacheControl, header.Get("Cache-Control"))
 	})
 
-	for _, path := range []string{"assets/index.js", "logo.png", "favicon.ico", "index.html"} {
+	t.Run("sets_revalidation_cache_for_fixed_name_assets", func(t *testing.T) {
+		t.Parallel()
+		for _, path := range []string{"logo.png", "favicon.ico"} {
+			header := make(http.Header)
+			applyStaticAssetCacheHeaders(header, path)
+			assert.Equal(t, fixedAssetCacheControl, header.Get("Cache-Control"))
+		}
+	})
+
+	t.Run("skips_index_html", func(t *testing.T) {
+		t.Parallel()
+		header := make(http.Header)
+		applyStaticAssetCacheHeaders(header, "index.html")
+		assert.Empty(t, header.Get("Cache-Control"))
+	})
+
+	for _, path := range []string{"assets/index.js"} {
 		path := path
 		t.Run("skips_"+path, func(t *testing.T) {
 			t.Parallel()

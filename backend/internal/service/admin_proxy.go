@@ -56,17 +56,35 @@ func (s *adminServiceImpl) GetProxiesByIDs(ctx context.Context, ids []int64) ([]
 }
 
 func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyInput) (*Proxy, error) {
+	if err := validateResinProxyCredentials(input.Protocol, input.Username, input.Password); err != nil {
+		return nil, err
+	}
+	basePath, err := normalizeProxyBasePath(input.Protocol, input.BasePath)
+	if err != nil {
+		return nil, err
+	}
+
 	// 规范化 fallback_mode
 	mode := input.FallbackMode
 	if mode == "" {
 		mode = FallbackModeNone
 	}
+	if err := validateProxyFallbackMode(mode); err != nil {
+		return nil, err
+	}
 	// 校验：mode=proxy 必须有 backup
 	if mode == FallbackModeProxy && input.BackupProxyID == nil {
 		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
 	}
-	if input.ExpiryWarnDays < 0 {
+	warnDays := 7
+	if input.ExpiryWarnDays.Set {
+		warnDays = input.ExpiryWarnDays.Value
+	}
+	if warnDays < 0 {
 		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
+	}
+	if warnDays == 0 && !input.ExpiryWarnDays.Set {
+		warnDays = 7
 	}
 
 	proxy := &Proxy{
@@ -76,11 +94,12 @@ func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyIn
 		Port:           input.Port,
 		Username:       input.Username,
 		Password:       input.Password,
+		BasePath:       basePath,
 		Status:         StatusActive,
 		ExpiresAt:      input.ExpiresAt,
 		FallbackMode:   mode,
 		BackupProxyID:  input.BackupProxyID,
-		ExpiryWarnDays: input.ExpiryWarnDays,
+		ExpiryWarnDays: warnDays,
 	}
 	if err := s.proxyRepo.Create(ctx, proxy); err != nil {
 		return nil, err
@@ -92,20 +111,8 @@ func (s *adminServiceImpl) CreateProxy(ctx context.Context, input *CreateProxyIn
 
 func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *UpdateProxyInput) (*Proxy, error) {
 	// 校验：backup_proxy_id 不能是自身
-	if input.BackupProxyID != nil && *input.BackupProxyID == id {
+	if input.BackupProxyID.Set && input.BackupProxyID.Value != nil && *input.BackupProxyID.Value == id {
 		return nil, infraerrors.BadRequest("PROXY_BACKUP_SELF", "backup proxy cannot be itself")
-	}
-	// 规范化 fallback_mode
-	mode := input.FallbackMode
-	if mode == "" {
-		mode = FallbackModeNone
-	}
-	// 校验：mode=proxy 必须有 backup
-	if mode == FallbackModeProxy && input.BackupProxyID == nil {
-		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
-	}
-	if input.ExpiryWarnDays < 0 {
-		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
 	}
 
 	proxy, err := s.proxyRepo.GetByID(ctx, id)
@@ -131,14 +138,54 @@ func (s *adminServiceImpl) UpdateProxy(ctx context.Context, id int64, input *Upd
 	if input.Password != "" {
 		proxy.Password = input.Password
 	}
+	if input.BasePath != nil {
+		basePath, err := normalizeProxyBasePath(proxy.Protocol, *input.BasePath)
+		if err != nil {
+			return nil, err
+		}
+		proxy.BasePath = basePath
+	}
 	if input.Status != "" {
 		proxy.Status = input.Status
 	}
-	// 透传有效期与回退字段
-	proxy.ExpiresAt = input.ExpiresAt
-	proxy.FallbackMode = mode
-	proxy.BackupProxyID = input.BackupProxyID
-	proxy.ExpiryWarnDays = input.ExpiryWarnDays
+	if input.ExpiresAt.Set {
+		proxy.ExpiresAt = input.ExpiresAt.Value
+	}
+	if input.FallbackMode.Set {
+		mode := input.FallbackMode.Value
+		if mode == "" {
+			mode = FallbackModeNone
+		}
+		if err := validateProxyFallbackMode(mode); err != nil {
+			return nil, err
+		}
+		proxy.FallbackMode = mode
+	}
+	if input.BackupProxyID.Set {
+		proxy.BackupProxyID = input.BackupProxyID.Value
+	}
+	if input.ExpiryWarnDays.Set {
+		if input.ExpiryWarnDays.Value < 0 {
+			return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
+		}
+		proxy.ExpiryWarnDays = input.ExpiryWarnDays.Value
+	}
+	if proxy.FallbackMode == "" {
+		proxy.FallbackMode = FallbackModeNone
+	}
+	if err := validateProxyFallbackMode(proxy.FallbackMode); err != nil {
+		return nil, err
+	}
+	if proxy.ExpiryWarnDays < 0 {
+		return nil, infraerrors.BadRequest("PROXY_WARN_DAYS_INVALID", "expiry_warn_days must be >= 0")
+	}
+	if proxy.FallbackMode == FallbackModeProxy && proxy.BackupProxyID == nil {
+		return nil, infraerrors.BadRequest("PROXY_BACKUP_REQUIRED", "backup proxy required when fallback_mode=proxy")
+	}
+
+	if err := validateResinProxyCredentials(proxy.Protocol, proxy.Username, proxy.Password); err != nil {
+		return nil, err
+	}
 
 	if err := s.proxyRepo.Update(ctx, proxy); err != nil {
 		return nil, err
@@ -196,8 +243,17 @@ func (s *adminServiceImpl) GetProxyAccounts(ctx context.Context, proxyID int64) 
 	return s.proxyRepo.ListAccountSummariesByProxyID(ctx, proxyID)
 }
 
-func (s *adminServiceImpl) CheckProxyExists(ctx context.Context, host string, port int, username, password string) (bool, error) {
-	return s.proxyRepo.ExistsByHostPortAuth(ctx, host, port, username, password)
+func validateProxyFallbackMode(mode string) error {
+	switch mode {
+	case FallbackModeNone, FallbackModeProxy, FallbackModeDirect:
+		return nil
+	default:
+		return infraerrors.BadRequest("PROXY_FALLBACK_MODE_INVALID", "fallback_mode must be one of: none, proxy, direct")
+	}
+}
+
+func (s *adminServiceImpl) CheckProxyExists(ctx context.Context, host string, port int, username, password, basePath string) (bool, error) {
+	return s.proxyRepo.ExistsByHostPortAuth(ctx, host, port, username, password, basePath)
 }
 
 func (s *adminServiceImpl) TestProxy(ctx context.Context, id int64) (*ProxyTestResult, error) {

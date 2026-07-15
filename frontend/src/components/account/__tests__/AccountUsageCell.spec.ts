@@ -206,7 +206,7 @@ describe('AccountUsageCell', () => {
 
     await flushPromises()
 
-    expect(getUsage).toHaveBeenCalledWith(2000)
+    expect(getUsage).toHaveBeenCalledWith(2000, undefined)
     expect(wrapper.text()).toContain('5h|15|300')
     expect(wrapper.text()).toContain('7d|77|300')
   })
@@ -267,7 +267,7 @@ describe('AccountUsageCell', () => {
 
     await flushPromises()
 
-    expect(getUsage).toHaveBeenCalledWith(2001)
+    expect(getUsage).toHaveBeenCalledWith(2001, undefined)
     // 单一数据源：始终使用 /usage API 返回值，忽略 codex 快照
     expect(wrapper.text()).toContain('5h|18|900')
     expect(wrapper.text()).toContain('7d|36|900')
@@ -338,13 +338,155 @@ describe('AccountUsageCell', () => {
 
     // 手动刷新再拉一次
     expect(getUsage).toHaveBeenCalledTimes(2)
-    expect(getUsage).toHaveBeenCalledWith(2010)
+    expect(getUsage).toHaveBeenCalledWith(2010, undefined)
     // 单一数据源：始终使用 /usage API 值
     expect(wrapper.text()).toContain('5h|18|900')
   })
 
+  it('OpenAI OAuth 在禁止主动查询时自动加载和刷新都使用 passive source', async () => {
+    getUsage.mockResolvedValue({
+      source: 'passive',
+      five_hour: {
+        utilization: 18,
+        resets_at: '2099-03-07T12:00:00Z',
+        remaining_seconds: 3600,
+        window_stats: {
+          requests: 9,
+          tokens: 900,
+          cost: 0.09,
+          standard_cost: 0.09,
+          user_cost: 0.09
+        }
+      },
+      seven_day: null
+    })
+
+    const wrapper = mount(AccountUsageCell, {
+      props: {
+        account: makeAccount({
+          id: 2011,
+          platform: 'openai',
+          type: 'oauth',
+          extra: {
+            codex_usage_updated_at: '2099-03-07T10:00:00Z',
+            codex_5h_used_percent: 18,
+            codex_5h_reset_at: '2099-03-07T12:00:00Z'
+          }
+        }),
+        manualRefreshToken: 0,
+        showActiveQuery: false
+      },
+      global: {
+        stubs: {
+          UsageProgressBar: {
+            props: ['label', 'utilization', 'windowStats'],
+            template: '<div class="usage-bar">{{ label }}|{{ utilization }}|{{ windowStats?.tokens }}</div>'
+          },
+          AccountQuotaInfo: true,
+          OpenAIQuotaResetCell: true
+        }
+      }
+    })
+
+    await flushPromises()
+
+    expect(getUsage).toHaveBeenCalledTimes(1)
+    expect(getUsage).toHaveBeenLastCalledWith(2011, 'passive')
+    expect(wrapper.findComponent({ name: 'OpenAIQuotaResetCell' }).exists()).toBe(false)
+
+    await wrapper.setProps({ manualRefreshToken: 1 })
+    await flushPromises()
+
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(2011, 'passive')
+  })
+
+  it('OpenAI OAuth 在禁止主动查询时不会复用 active 缓存', async () => {
+    const account = makeAccount({
+      id: 2012,
+      platform: 'openai',
+      type: 'oauth',
+      extra: {
+        codex_usage_updated_at: '2099-03-07T10:00:00Z',
+        codex_5h_used_percent: 18,
+        codex_5h_reset_at: '2099-03-07T12:00:00Z'
+      }
+    })
+    const global = {
+      stubs: {
+        UsageProgressBar: {
+          props: ['label', 'utilization', 'windowStats'],
+          template: '<div class="usage-bar">{{ label }}|{{ utilization }}|{{ windowStats?.tokens }}</div>'
+        },
+        AccountQuotaInfo: true,
+        OpenAIQuotaResetCell: true
+      }
+    }
+
+    getUsage
+      .mockResolvedValueOnce({
+        source: 'active',
+        five_hour: {
+          utilization: 11,
+          resets_at: '2099-03-07T12:00:00Z',
+          remaining_seconds: 3600,
+          window_stats: {
+            requests: 1,
+            tokens: 111,
+            cost: 0.01,
+            standard_cost: 0.01,
+            user_cost: 0.01
+          }
+        },
+        seven_day: null
+      })
+      .mockResolvedValueOnce({
+        source: 'passive',
+        five_hour: {
+          utilization: 22,
+          resets_at: '2099-03-07T12:00:00Z',
+          remaining_seconds: 3600,
+          window_stats: {
+            requests: 2,
+            tokens: 222,
+            cost: 0.02,
+            standard_cost: 0.02,
+            user_cost: 0.02
+          }
+        },
+        seven_day: null
+      })
+
+    const adminWrapper = mount(AccountUsageCell, {
+      props: {
+        account,
+        showActiveQuery: true
+      },
+      global
+    })
+
+    await flushPromises()
+    expect(getUsage).toHaveBeenCalledTimes(1)
+    expect(getUsage).toHaveBeenLastCalledWith(2012, undefined)
+    adminWrapper.unmount()
+
+    const usageOnlyWrapper = mount(AccountUsageCell, {
+      props: {
+        account,
+        showActiveQuery: false
+      },
+      global
+    })
+
+    await flushPromises()
+
+    expect(getUsage).toHaveBeenCalledTimes(2)
+    expect(getUsage).toHaveBeenLastCalledWith(2012, 'passive')
+    expect(usageOnlyWrapper.text()).toContain('5h|22|222')
+  })
+
   it('OpenAI OAuth 在无 codex 快照时会回退显示 usage 接口窗口', async () => {
-	getUsage.mockResolvedValue({
+		getUsage.mockResolvedValue({
 	  five_hour: {
 	    utilization: 0,
 	    resets_at: null,
@@ -393,7 +535,7 @@ describe('AccountUsageCell', () => {
 
 	await flushPromises()
 
-	expect(getUsage).toHaveBeenCalledWith(2002)
+	expect(getUsage).toHaveBeenCalledWith(2002, undefined)
 	expect(wrapper.text()).toContain('5h|0|27700')
 	expect(wrapper.text()).toContain('7d|0|27700')
   })
@@ -468,6 +610,7 @@ describe('AccountUsageCell', () => {
 
 	await flushPromises()
 	expect(getUsage).toHaveBeenCalledTimes(2)
+	expect(getUsage).toHaveBeenLastCalledWith(2003, undefined)
 	expect(wrapper.text()).toContain('5h|0|200')
   })
 
@@ -525,7 +668,7 @@ describe('AccountUsageCell', () => {
 
 	await flushPromises()
 
-  expect(getUsage).toHaveBeenCalledWith(2004)
+  expect(getUsage).toHaveBeenCalledWith(2004, undefined)
   expect(wrapper.text()).toContain('5h|100|106540000')
   expect(wrapper.text()).toContain('7d|100|106540000')
   })
@@ -606,7 +749,7 @@ describe('AccountUsageCell', () => {
 
     await flushPromises()
 
-    expect(getUsage).toHaveBeenCalledWith(3861)
+    expect(getUsage).toHaveBeenCalledWith(3861, undefined)
     expect(wrapper.text()).toContain('4 req')
     expect(wrapper.text()).toContain('1.2K')
     expect(wrapper.text()).toContain('A $0.12')

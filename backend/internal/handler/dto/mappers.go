@@ -3,6 +3,7 @@ package dto
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -22,6 +23,7 @@ func UserFromServiceShallow(u *service.User) *User {
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		AllowedGroups:              u.AllowedGroups,
+		AllowedAccounts:            u.AllowedAccounts,
 		LastActiveAt:               u.LastActiveAt,
 		CreatedAt:                  u.CreatedAt,
 		UpdatedAt:                  u.UpdatedAt,
@@ -383,6 +385,50 @@ func AccountFromServiceShallow(a *service.Account) *Account {
 	return out
 }
 
+func UsageViewerAccountFromService(a *service.Account) *UsageViewerAccount {
+	if a == nil {
+		return nil
+	}
+	return &UsageViewerAccount{
+		ID:                     a.ID,
+		Name:                   a.Name,
+		Platform:               a.Platform,
+		Type:                   a.Type,
+		DisplayEmail:           usageViewerAccountDisplayEmail(a),
+		Concurrency:            a.Concurrency,
+		LoadFactor:             a.LoadFactor,
+		Priority:               a.Priority,
+		RateMultiplier:         a.BillingRateMultiplier(),
+		Status:                 a.Status,
+		LastUsedAt:             a.LastUsedAt,
+		ExpiresAt:              timeToUnixSeconds(a.ExpiresAt),
+		AutoPauseOnExpired:     a.AutoPauseOnExpired,
+		CreatedAt:              a.CreatedAt,
+		UpdatedAt:              a.UpdatedAt,
+		Schedulable:            a.Schedulable,
+		RateLimitedAt:          a.RateLimitedAt,
+		RateLimitResetAt:       a.RateLimitResetAt,
+		OverloadUntil:          a.OverloadUntil,
+		TempUnschedulableUntil: a.TempUnschedulableUntil,
+		SessionWindowStart:     a.SessionWindowStart,
+		SessionWindowEnd:       a.SessionWindowEnd,
+		SessionWindowStatus:    a.SessionWindowStatus,
+	}
+}
+
+func usageViewerAccountDisplayEmail(a *service.Account) string {
+	for _, candidate := range []string{
+		a.GetExtraString("email_address"),
+		a.GetExtraString("email"),
+		a.GetCredential("email"),
+	} {
+		if email := strings.TrimSpace(candidate); email != "" {
+			return email
+		}
+	}
+	return ""
+}
+
 func AccountFromService(a *service.Account) *Account {
 	if a == nil {
 		return nil
@@ -438,6 +484,7 @@ func ProxyFromService(p *service.Proxy) *Proxy {
 		Host:           p.Host,
 		Port:           p.Port,
 		Username:       p.Username,
+		BasePath:       p.BasePath,
 		Status:         p.Status,
 		CreatedAt:      p.CreatedAt,
 		UpdatedAt:      p.UpdatedAt,

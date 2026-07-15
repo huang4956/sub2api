@@ -42,6 +42,8 @@ type UsageLogRepository interface {
 
 	GetAccountWindowStats(ctx context.Context, accountID int64, startTime time.Time) (*usagestats.AccountStats, error)
 	GetAccountTodayStats(ctx context.Context, accountID int64) (*usagestats.AccountStats, error)
+	GetUsageTrendForAccounts(ctx context.Context, accountIDs []int64, startTime, endTime time.Time, granularity string) ([]usagestats.TrendDataPoint, error)
+	GetModelStatsForAccounts(ctx context.Context, accountIDs []int64, startTime, endTime time.Time, source string) ([]usagestats.ModelStat, error)
 
 	// Admin dashboard stats
 	GetDashboardStats(ctx context.Context) (*usagestats.DashboardStats, error)
@@ -474,18 +476,30 @@ func (s *AccountUsageService) GetUsage(ctx context.Context, accountID int64, for
 	return nil, fmt.Errorf("account type %s does not support usage query", account.Type)
 }
 
-// GetPassiveUsage 从 Account.Extra 中的被动采样数据构建 UsageInfo，不调用外部 API。
-// 仅适用于 Anthropic OAuth / SetupToken 账号。
+// GetPassiveUsage builds usage from persisted snapshots/local logs without calling upstream APIs.
 func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int64) (*UsageInfo, error) {
 	account, err := s.accountRepo.GetByID(ctx, accountID)
 	if err != nil {
 		return nil, fmt.Errorf("get account failed: %w", err)
 	}
 
-	if !account.IsAnthropicOAuthOrSetupToken() {
-		return nil, fmt.Errorf("passive usage only supported for Anthropic OAuth/SetupToken accounts")
+	switch {
+	case account.Platform == PlatformOpenAI && account.Type == AccountTypeOAuth:
+		return s.getOpenAIUsageSnapshot(ctx, account), nil
+	case account.Platform == PlatformGemini:
+		return s.getGeminiUsage(ctx, account)
+	case account.Platform == PlatformAntigravity:
+		return getAntigravityPassiveUsage(account), nil
+	case account.Platform == PlatformGrok:
+		return s.getGrokPassiveUsage(ctx, account), nil
+	case account.IsAnthropicOAuthOrSetupToken():
+		return s.getAnthropicPassiveUsage(ctx, account), nil
+	default:
+		return nil, fmt.Errorf("passive usage not supported for account platform %s type %s", account.Platform, account.Type)
 	}
+}
 
+func (s *AccountUsageService) getAnthropicPassiveUsage(ctx context.Context, account *Account) *UsageInfo {
 	// 复用 estimateSetupTokenUsage 构建 5h 窗口（OAuth 和 SetupToken 逻辑一致）
 	info := s.estimateSetupTokenUsage(account)
 	info.Source = "passive"
@@ -508,7 +522,55 @@ func (s *AccountUsageService) GetPassiveUsage(ctx context.Context, accountID int
 	// 添加窗口统计
 	s.addWindowStats(ctx, account, info)
 
-	return info, nil
+	return info
+}
+
+func (s *AccountUsageService) getOpenAIUsageSnapshot(ctx context.Context, account *Account) *UsageInfo {
+	now := time.Now()
+	usage := &UsageInfo{
+		Source:    "passive",
+		UpdatedAt: &now,
+	}
+	if account == nil {
+		return usage
+	}
+	if updatedAtRaw, ok := account.Extra["codex_usage_updated_at"]; ok {
+		if updatedAt, err := parseTime(fmt.Sprint(updatedAtRaw)); err == nil {
+			usage.UpdatedAt = &updatedAt
+		}
+	}
+	if progress := buildCodexUsageProgressFromExtra(account.Extra, "5h", now); progress != nil {
+		usage.FiveHour = progress
+	}
+	if progress := buildCodexUsageProgressFromExtra(account.Extra, "7d", now); progress != nil {
+		usage.SevenDay = progress
+	}
+	if s.usageLogRepo == nil {
+		return usage
+	}
+	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.FiveHour, 5*time.Hour, now)); err == nil {
+		if usage.FiveHour == nil {
+			usage.FiveHour = &UsageProgress{Utilization: 0}
+		}
+		usage.FiveHour.WindowStats = windowStatsFromAccountStats(stats)
+	}
+	if stats, err := s.usageLogRepo.GetAccountWindowStats(ctx, account.ID, codexWindowStatsStart(usage.SevenDay, 7*24*time.Hour, now)); err == nil {
+		if usage.SevenDay == nil {
+			usage.SevenDay = &UsageProgress{Utilization: 0}
+		}
+		usage.SevenDay.WindowStats = windowStatsFromAccountStats(stats)
+	}
+	return usage
+}
+
+func getAntigravityPassiveUsage(account *Account) *UsageInfo {
+	now := time.Now()
+	usage := &UsageInfo{
+		Source:    "passive",
+		UpdatedAt: &now,
+	}
+	enrichUsageWithAccountError(usage, account)
+	return usage
 }
 
 // buildPassiveUsageWindow 从 Extra 中的被动采样数据（utilization 为 0-1 小数、reset 为 Unix 秒）
@@ -710,6 +772,7 @@ func (s *AccountUsageService) probeOpenAICodexSnapshot(ctx context.Context, acco
 
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	reqCtx = withAccountResinContext(reqCtx, account.ID)
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, chatgptCodexURL, bytes.NewReader(payloadBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create openai probe request: %w", err)
@@ -972,6 +1035,18 @@ func (s *AccountUsageService) getGrokUsage(ctx context.Context, account *Account
 			return nil, err
 		}
 	}
+	return s.buildGrokUsage(ctx, account, billingProbeResult), nil
+}
+
+func (s *AccountUsageService) getGrokPassiveUsage(ctx context.Context, account *Account) *UsageInfo {
+	if s.grokQuotaFetcher == nil {
+		now := time.Now()
+		return &UsageInfo{UpdatedAt: &now}
+	}
+	return s.buildGrokUsage(ctx, account, nil)
+}
+
+func (s *AccountUsageService) buildGrokUsage(ctx context.Context, account *Account, billingProbeResult *GrokQuotaProbeResult) *UsageInfo {
 	usage := s.grokQuotaFetcher.BuildUsageInfo(account)
 	if usage.GrokQuotaSnapshotState == "" {
 		if usage.ErrorCode == "quota_unknown" {
@@ -999,7 +1074,7 @@ func (s *AccountUsageService) getGrokUsage(ctx context.Context, account *Account
 	}
 
 	enrichUsageWithAccountError(usage, account)
-	return usage, nil
+	return usage
 }
 
 func grokLocalUsageForQuota(

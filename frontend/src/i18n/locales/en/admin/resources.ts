@@ -82,7 +82,10 @@ export default {
         http: 'HTTP',
         https: 'HTTPS',
         socks5: 'SOCKS5',
-        socks5h: 'SOCKS5H (Remote DNS)'
+        socks5h: 'SOCKS5H (Remote DNS)',
+        resin_http: 'Resin HTTP',
+        resin_https: 'Resin HTTPS',
+        resin_socks5: 'Resin SOCKS5'
       },
       columns: {
         name: 'Name',
@@ -145,13 +148,21 @@ export default {
       port: 'Port',
       username: 'Username (Optional)',
       password: 'Password (Optional)',
+      basePath: 'Base path',
       status: 'Status',
       enterProxyName: 'Enter proxy name',
       leaveEmptyToKeep: 'Leave empty to keep current',
       optionalAuth: 'Optional authentication',
+      resinPlatform: 'Resin Platform',
+      resinToken: 'Resin Token',
+      resinFieldHint: 'For Resin proxies, username stores the platform name. HTTP/HTTPS Resin automatically uses /<Resin Token> for reverse mode, while Resin SOCKS5 uses forward proxy auth.',
       form: {
         hostPlaceholder: 'proxy.example.com',
-        portPlaceholder: '8080'
+        portPlaceholder: '8080',
+        basePathPlaceholder: '/resin-base-path',
+        resinHostPlaceholder: 'resin.example.com',
+        resinPlatformPlaceholder: 'openai',
+        resinTokenPlaceholder: 'resin-token'
       },
       noProxiesYet: 'No proxies yet',
       createFirstProxy: 'Create your first proxy to route traffic through it.',

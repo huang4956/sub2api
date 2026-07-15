@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	resinpkg "github.com/Wei-Shaw/sub2api/internal/pkg/resin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/imroc/req/v3"
 	"github.com/stretchr/testify/require"
@@ -122,6 +124,84 @@ func TestCreateGeminiReqClient_ForceHTTP2Disabled(t *testing.T) {
 	client, err := createGeminiReqClient("http://proxy.local:8080")
 	require.NoError(t, err)
 	require.Equal(t, "", forceHTTPVersion(t, client))
+}
+
+func TestGetSharedReqClient_ResinSharedProxyAddsConnectAuthFromContext(t *testing.T) {
+	sharedReqClients = sync.Map{}
+
+	gotMethod := make(chan string, 1)
+	gotAuth := make(chan string, 1)
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case gotMethod <- r.Method:
+		default:
+		}
+		select {
+		case gotAuth <- r.Header.Get("Proxy-Authorization"):
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+
+	rawResinURL := strings.Replace(proxy.URL, "://", "://openai:token123@", 1) + "#resin"
+	cfg, err := resinpkg.Parse(rawResinURL)
+	require.NoError(t, err)
+
+	client, err := getSharedReqClient(reqClientOptions{
+		ProxyURL: rawResinURL,
+		Timeout:  2 * time.Second,
+	})
+	require.NoError(t, err)
+
+	_, err = client.R().
+		SetContext(resinpkg.WithAccountID(context.Background(), 42)).
+		Get("https://example.com")
+	require.Error(t, err)
+
+	select {
+	case method := <-gotMethod:
+		require.Equal(t, http.MethodConnect, method)
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not receive CONNECT request")
+	}
+
+	select {
+	case auth := <-gotAuth:
+		require.Equal(t, cfg.ProxyAuthorizationHeader(42), auth)
+	case <-time.After(2 * time.Second):
+		t.Fatal("proxy did not receive Proxy-Authorization header")
+	}
+}
+
+func TestGetSharedReqClient_ResinSOCKS5UsesAccountCredentialsInProxyURL(t *testing.T) {
+	sharedReqClients = sync.Map{}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer upstream.Close()
+
+	socksSrv := newSOCKS5TestServer(t)
+
+	cfg, err := resinpkg.Parse("socks5h://openai:token123@" + socksSrv.Addr() + "#resin")
+	require.NoError(t, err)
+
+	client, err := getSharedReqClient(reqClientOptions{
+		ProxyURL: cfg.ForwardProxyURLForAccount(42),
+		Timeout:  2 * time.Second,
+	})
+	require.NoError(t, err)
+
+	resp, err := client.R().Get(upstream.URL)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	record, ok := socksSrv.LastRecord()
+	require.True(t, ok, "expected socks5 auth record")
+	require.Equal(t, "openai.acct-42", record.Username)
+	require.Equal(t, "token123", record.Password)
 }
 
 func TestInstrumentReqClientRecordsDependency(t *testing.T) {

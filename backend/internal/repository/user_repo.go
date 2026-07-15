@@ -105,6 +105,9 @@ func (r *userRepository) Create(ctx context.Context, userIn *service.User) error
 	if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, created.ID, userIn.AllowedGroups); err != nil {
 		return err
 	}
+	if err := r.syncUserAllowedAccountsWithClient(txCtx, txClient, created.ID, userIn.AllowedAccounts); err != nil {
+		return err
+	}
 	if err := ensureEmailAuthIdentityWithClient(txCtx, txClient, created.ID, created.Email, "user_repo_create"); err != nil {
 		return err
 	}
@@ -132,6 +135,13 @@ func (r *userRepository) GetByID(ctx context.Context, id int64) (*service.User, 
 	}
 	if v, ok := groups[id]; ok {
 		out.AllowedGroups = v
+	}
+	accounts, err := r.loadAllowedAccounts(ctx, []int64{id})
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := accounts[id]; ok {
+		out.AllowedAccounts = v
 	}
 	return out, nil
 }
@@ -176,6 +186,13 @@ func (r *userRepository) GetByEmail(ctx context.Context, email string) (*service
 	}
 	if v, ok := groups[m.ID]; ok {
 		out.AllowedGroups = v
+	}
+	accounts, err := r.loadAllowedAccounts(ctx, []int64{m.ID})
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := accounts[m.ID]; ok {
+		out.AllowedAccounts = v
 	}
 	return out, nil
 }
@@ -260,6 +277,9 @@ func (r *userRepository) Update(ctx context.Context, userIn *service.User) error
 	}
 
 	if err := r.syncUserAllowedGroupsWithClient(txCtx, txClient, updated.ID, userIn.AllowedGroups); err != nil {
+		return err
+	}
+	if err := r.syncUserAllowedAccountsWithClient(txCtx, txClient, updated.ID, userIn.AllowedAccounts); err != nil {
 		return err
 	}
 	if err := replaceEmailAuthIdentityWithClient(txCtx, txClient, updated.ID, oldEmail, updated.Email, "user_repo_update"); err != nil {
@@ -355,6 +375,7 @@ func normalizeEmailAuthIdentitySubject(email string) string {
 	if strings.HasSuffix(normalized, service.LinuxDoConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.OIDCConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.WeChatConnectSyntheticEmailDomain) ||
+		strings.HasSuffix(normalized, service.WeComConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.DingTalkConnectSyntheticEmailDomain) {
 		return ""
 	}
@@ -549,6 +570,16 @@ func (r *userRepository) ListWithFilters(ctx context.Context, params pagination.
 	for id, u := range userMap {
 		if groups, ok := allowedGroupsByUser[id]; ok {
 			u.AllowedGroups = groups
+		}
+	}
+
+	allowedAccountsByUser, err := r.loadAllowedAccounts(ctx, userIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	for id, u := range userMap {
+		if accounts, ok := allowedAccountsByUser[id]; ok {
+			u.AllowedAccounts = accounts
 		}
 	}
 
@@ -972,6 +1003,13 @@ func (r *userRepository) GetFirstAdmin(ctx context.Context) (*service.User, erro
 	if v, ok := groups[m.ID]; ok {
 		out.AllowedGroups = v
 	}
+	accounts, err := r.loadAllowedAccounts(ctx, []int64{m.ID})
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := accounts[m.ID]; ok {
+		out.AllowedAccounts = v
+	}
 	return out, nil
 }
 
@@ -990,6 +1028,52 @@ func (r *userRepository) loadAllowedGroups(ctx context.Context, userIDs []int64)
 
 	for i := range rows {
 		out[rows[i].UserID] = append(out[rows[i].UserID], rows[i].GroupID)
+	}
+
+	for userID := range out {
+		sort.Slice(out[userID], func(i, j int) bool { return out[userID][i] < out[userID][j] })
+	}
+
+	return out, nil
+}
+
+func (r *userRepository) loadAllowedAccounts(ctx context.Context, userIDs []int64) (map[int64][]int64, error) {
+	out := make(map[int64][]int64, len(userIDs))
+	if len(userIDs) == 0 {
+		return out, nil
+	}
+
+	exec := txAwareSQLExecutor(ctx, r.sql, r.client)
+	if exec == nil {
+		return nil, fmt.Errorf("sql executor is not configured")
+	}
+
+	placeholders := make([]string, 0, len(userIDs))
+	args := make([]any, 0, len(userIDs))
+	for i, userID := range userIDs {
+		placeholders = append(placeholders, fmt.Sprintf("$%d", i+1))
+		args = append(args, userID)
+	}
+	rows, err := exec.QueryContext(ctx, fmt.Sprintf(`
+		SELECT user_id, account_id
+		FROM user_allowed_accounts
+		WHERE user_id IN (%s)
+	`, strings.Join(placeholders, ",")), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var userID int64
+		var accountID int64
+		if err := rows.Scan(&userID, &accountID); err != nil {
+			return nil, err
+		}
+		out[userID] = append(out[userID], accountID)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	for userID := range out {
@@ -1039,6 +1123,41 @@ func (r *userRepository) syncUserAllowedGroupsWithClient(ctx context.Context, cl
 	return nil
 }
 
+func (r *userRepository) syncUserAllowedAccountsWithClient(ctx context.Context, client *dbent.Client, userID int64, accountIDs []int64) error {
+	exec := txAwareSQLExecutor(ctx, r.sql, client)
+	if exec == nil {
+		return fmt.Errorf("sql executor is not configured")
+	}
+
+	if _, err := exec.ExecContext(ctx, "DELETE FROM user_allowed_accounts WHERE user_id = $1", userID); err != nil {
+		return err
+	}
+
+	unique := make(map[int64]struct{}, len(accountIDs))
+	for _, id := range accountIDs {
+		if id <= 0 {
+			continue
+		}
+		unique[id] = struct{}{}
+	}
+
+	if len(unique) == 0 {
+		return nil
+	}
+
+	for accountID := range unique {
+		if _, err := exec.ExecContext(ctx, `
+			INSERT INTO user_allowed_accounts (user_id, account_id)
+			VALUES ($1, $2)
+			ON CONFLICT (user_id, account_id) DO NOTHING
+		`, userID, accountID); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
 func applyUserEntityToService(dst *service.User, src *dbent.User) {
 	if dst == nil || src == nil {
 		return
@@ -1055,7 +1174,7 @@ func userSignupSourceOrDefault(signupSource string) string {
 	switch strings.TrimSpace(strings.ToLower(signupSource)) {
 	case "", "email":
 		return "email"
-	case "linuxdo", "wechat", "oidc", "dingtalk":
+	case "linuxdo", "wechat", "wecom", "oidc", "github", "google", "dingtalk":
 		return strings.TrimSpace(strings.ToLower(signupSource))
 	default:
 		return "email"

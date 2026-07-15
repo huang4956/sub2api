@@ -111,7 +111,7 @@ type AdminService interface {
 	DeleteProxy(ctx context.Context, id int64) error
 	BatchDeleteProxies(ctx context.Context, ids []int64) (*ProxyBatchDeleteResult, error)
 	GetProxyAccounts(ctx context.Context, proxyID int64) ([]ProxyAccountSummary, error)
-	CheckProxyExists(ctx context.Context, host string, port int, username, password string) (bool, error)
+	CheckProxyExists(ctx context.Context, host string, port int, username, password, basePath string) (bool, error)
 	TestProxy(ctx context.Context, id int64) (*ProxyTestResult, error)
 	CheckProxyQuality(ctx context.Context, id int64) (*ProxyQualityCheckResult, error)
 
@@ -127,30 +127,32 @@ type AdminService interface {
 
 // CreateUserInput represents input for creating a new user via admin operations.
 type CreateUserInput struct {
-	Email         string
-	Password      string
-	Username      string
-	Notes         string
-	Role          string // 空字符串表示使用默认角色(user);合法值 admin/user
-	Balance       *float64
-	Concurrency   int
-	RPMLimit      int
-	AllowedGroups []int64
+	Email           string
+	Password        string
+	Username        string
+	Notes           string
+	Role            string // 空字符串表示使用默认角色(user);合法值 admin/user/usage_viewer
+	Balance         *float64
+	Concurrency     int
+	RPMLimit        int
+	AllowedGroups   []int64
+	AllowedAccounts []int64
 	// ActorAdminID 执行本次操作的管理员ID(来自JWT)，仅用于权限敏感操作的审计日志。
 	ActorAdminID int64
 }
 
 type UpdateUserInput struct {
-	Email         string
-	Password      string
-	Username      *string
-	Notes         *string
-	Role          string   // 空字符串表示"未提供"(不修改);合法值 admin/user
-	Balance       *float64 // 使用指针区分"未提供"和"设置为0"
-	Concurrency   *int     // 使用指针区分"未提供"和"设置为0"
-	RPMLimit      *int     // 使用指针区分"未提供"和"设置为0"
-	Status        string
-	AllowedGroups *[]int64 // 使用指针区分"未提供"和"设置为空数组"
+	Email           string
+	Password        string
+	Username        *string
+	Notes           *string
+	Role            string   // 空字符串表示"未提供"(不修改);合法值 admin/user/usage_viewer
+	Balance         *float64 // 使用指针区分"未提供"和"设置为0"
+	Concurrency     *int     // 使用指针区分"未提供"和"设置为0"
+	RPMLimit        *int     // 使用指针区分"未提供"和"设置为0"
+	Status          string
+	AllowedGroups   *[]int64 // 使用指针区分"未提供"和"设置为空数组"
+	AllowedAccounts *[]int64 // usage_viewer 可查看账号 ID，nil 表示未提供
 	// GroupRates 用户专属分组倍率配置
 	// map[groupID]*rate，nil 表示删除该分组的专属倍率
 	GroupRates map[int64]*float64
@@ -437,10 +439,31 @@ type CreateProxyInput struct {
 	Port           int
 	Username       string
 	Password       string
+	BasePath       string
 	ExpiresAt      *time.Time
 	FallbackMode   string
 	BackupProxyID  *int64
-	ExpiryWarnDays int
+	ExpiryWarnDays OptionalIntInput
+}
+
+type OptionalTimeInput struct {
+	Set   bool
+	Value *time.Time
+}
+
+type OptionalInt64Input struct {
+	Set   bool
+	Value *int64
+}
+
+type OptionalStringInput struct {
+	Set   bool
+	Value string
+}
+
+type OptionalIntInput struct {
+	Set   bool
+	Value int
 }
 
 type UpdateProxyInput struct {
@@ -450,11 +473,12 @@ type UpdateProxyInput struct {
 	Port           int
 	Username       string
 	Password       string
+	BasePath       *string
 	Status         string
-	ExpiresAt      *time.Time
-	FallbackMode   string
-	BackupProxyID  *int64
-	ExpiryWarnDays int
+	ExpiresAt      OptionalTimeInput
+	FallbackMode   OptionalStringInput
+	BackupProxyID  OptionalInt64Input
+	ExpiryWarnDays OptionalIntInput
 }
 
 type GenerateRedeemCodesInput struct {

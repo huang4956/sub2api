@@ -162,6 +162,7 @@ type UserIdentitySummarySet struct {
 	LinuxDo  UserIdentitySummary `json:"linuxdo"`
 	OIDC     UserIdentitySummary `json:"oidc"`
 	WeChat   UserIdentitySummary `json:"wechat"`
+	WeCom    UserIdentitySummary `json:"wecom"`
 	DingTalk UserIdentitySummary `json:"dingtalk"`
 }
 
@@ -282,6 +283,7 @@ func (s *UserService) GetProfileIdentitySummaries(ctx context.Context, userID in
 		LinuxDo:  s.buildProviderIdentitySummary("linuxdo", user, records),
 		OIDC:     s.buildProviderIdentitySummary("oidc", user, records),
 		WeChat:   s.buildProviderIdentitySummary("wechat", user, records),
+		WeCom:    s.buildProviderIdentitySummary("wecom", user, records),
 		DingTalk: s.buildProviderIdentitySummary("dingtalk", user, records),
 	}
 
@@ -719,7 +721,7 @@ func (s *UserService) canUnbindProvider(provider string, user *User, records []U
 		return true
 	}
 
-	for _, candidate := range []string{"linuxdo", "oidc", "wechat", "dingtalk"} {
+	for _, candidate := range []string{"linuxdo", "oidc", "wechat", "wecom", "dingtalk"} {
 		if candidate == provider {
 			continue
 		}
@@ -795,6 +797,8 @@ func buildUserIdentityBindAuthorizeURL(provider, redirectTo string) (string, err
 		path = "/api/v1/auth/oauth/oidc/bind/start"
 	case "wechat":
 		path = "/api/v1/auth/oauth/wechat/bind/start"
+	case "wecom":
+		path = "/api/v1/auth/oauth/wecom/bind/start"
 	case "dingtalk":
 		path = "/api/v1/auth/oauth/dingtalk/bind/start"
 	default:
@@ -815,6 +819,8 @@ func normalizeUserIdentityProvider(provider string) string {
 		return "oidc"
 	case "wechat":
 		return "wechat"
+	case "wecom":
+		return "wecom"
 	case "dingtalk":
 		return "dingtalk"
 	case "email":

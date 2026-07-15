@@ -26,6 +26,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
+	resinpkg "github.com/Wei-Shaw/sub2api/internal/pkg/resin"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -183,6 +184,21 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 	if err := s.validateRequestHost(req); err != nil {
 		return nil, err
 	}
+	if accountID > 0 {
+		req = req.Clone(resinpkg.WithAccountID(req.Context(), accountID))
+		if resinCfg := resinConfigForProxyURL(proxyURL); resinCfg != nil {
+			if resinCfg.SupportsReverseProxy() {
+				var err error
+				req, err = resinpkg.PrepareReverseRequest(req, resinCfg, accountID)
+				if err != nil {
+					return nil, err
+				}
+				proxyURL = ""
+			} else {
+				proxyURL = resinCfg.ForwardProxyURLForAccount(accountID)
+			}
+		}
+	}
 	profile := service.HTTPUpstreamProfileDefault
 	if req != nil {
 		profile = service.HTTPUpstreamProfileFromContext(req.Context())
@@ -226,6 +242,12 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	if profile == nil {
 		return s.Do(req, proxyURL, accountID, accountConcurrency)
 	}
+	if accountID > 0 {
+		req = req.Clone(resinpkg.WithAccountID(req.Context(), accountID))
+		if resinCfg := resinConfigForProxyURL(proxyURL); resinCfg != nil {
+			proxyURL = resinCfg.ForwardProxyURLForAccount(accountID)
+		}
+	}
 	applyGrokCLIProxyHeaders(req)
 	upstreamProfile := service.HTTPUpstreamProfileDefault
 	if req != nil {
@@ -268,6 +290,14 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 	})
 
 	return resp, nil
+}
+
+func resinConfigForProxyURL(proxyURL string) *resinpkg.Config {
+	cfg, err := resinpkg.Parse(proxyURL)
+	if err != nil {
+		return nil
+	}
+	return cfg
 }
 
 // applyGrokCLIProxyHeaders applies the official Grok Build client identity at

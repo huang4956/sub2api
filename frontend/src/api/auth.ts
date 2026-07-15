@@ -28,6 +28,60 @@ export function isTotp2FARequired(response: LoginResponse): response is TotpLogi
   return 'requires_2fa' in response && response.requires_2fa === true
 }
 
+export function resolveWeComOAuthStart(
+  settings: { wecom_oauth_enabled?: boolean } | null | undefined,
+  userAgent?: string
+): { mode: 'panel' | 'webview'; enabled: boolean } {
+  const normalizedUserAgent = (userAgent
+    ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '')
+    ?? '').trim()
+  return {
+    enabled: settings?.wecom_oauth_enabled === true,
+    mode: /wxwork/i.test(normalizedUserAgent) ? 'webview' : 'panel'
+  }
+}
+
+export interface WeComMobileOAuthStartResponse {
+  session_id: string
+  authorize_url: string
+  expires_at: string
+  poll_interval_ms: number
+}
+
+export interface WeComMobileOAuthStatusResponse {
+  status: 'pending' | 'completed' | 'failed'
+  expires_at?: string
+  poll_interval_ms?: number
+  privateinfo_required?: boolean
+  authorize_url?: string
+  redirect?: string
+  provider?: string
+  error?: string
+  message?: string
+}
+
+export async function startWeComMobileOAuth(payload: {
+  redirect?: string
+  intent?: 'login' | 'bind_current_user'
+  promo_code?: string
+}): Promise<WeComMobileOAuthStartResponse> {
+  const { data } = await apiClient.post<WeComMobileOAuthStartResponse>(
+    '/auth/oauth/wecom/mobile/start',
+    payload
+  )
+  return data
+}
+
+export async function getWeComMobileOAuthStatus(
+  sessionId: string
+): Promise<WeComMobileOAuthStatusResponse> {
+  const { data } = await apiClient.get<WeComMobileOAuthStatusResponse>(
+    '/auth/oauth/wecom/mobile/status',
+    { params: { session_id: sessionId } }
+  )
+  return data
+}
+
 /**
  * Store authentication token in localStorage
  */
@@ -591,8 +645,16 @@ export async function completeWeChatOAuthRegistration(
   return createPendingWeChatOAuthAccount(invitationCode, decision, affiliateCode)
 }
 
+export async function completeWeComOAuthRegistration(
+  invitationCode: string,
+  decision?: OAuthAdoptionDecision,
+  affiliateCode?: string
+): Promise<OAuthTokenResponse> {
+  return createPendingOAuthAccount('wecom', invitationCode, decision, affiliateCode)
+}
+
 async function createPendingOAuthAccount(
-  provider: 'linuxdo' | 'oidc' | 'wechat' | 'dingtalk',
+  provider: 'linuxdo' | 'oidc' | 'wechat' | 'wecom' | 'dingtalk',
   invitationCode: string,
   decision?: OAuthAdoptionDecision,
   affiliateCode?: string
@@ -692,6 +754,7 @@ export const authAPI = {
   completeLinuxDoOAuthRegistration,
   completeOIDCOAuthRegistration,
   completeWeChatOAuthRegistration,
+  completeWeComOAuthRegistration,
   createPendingDingTalkOAuthAccount
 }
 

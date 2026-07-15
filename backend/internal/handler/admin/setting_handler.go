@@ -22,6 +22,8 @@ var semverPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 // menuItemIDPattern validates custom menu item IDs: alphanumeric, hyphens, underscores only.
 var menuItemIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
+const minWeComOAuthSecretLength = 32
+
 // generateMenuItemID generates a short random hex ID for a custom menu item.
 func generateMenuItemID() (string, error) {
 	b := make([]byte, 8)
@@ -47,6 +49,11 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
+}
+
+func looksLikeWeComOAuthSecret(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return len(trimmed) >= minWeComOAuthSecretLength && !strings.Contains(trimmed, "*")
 }
 
 // SettingHandler 系统设置处理器
@@ -174,6 +181,13 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		WeChatConnectScopes:                                    settings.WeChatConnectScopes,
 		WeChatConnectRedirectURL:                               settings.WeChatConnectRedirectURL,
 		WeChatConnectFrontendRedirectURL:                       settings.WeChatConnectFrontendRedirectURL,
+		WeComOAuthEnabled:                                      settings.WeComOAuthEnabled,
+		WeComOAuthCorpID:                                       settings.WeComOAuthCorpID,
+		WeComOAuthAgentID:                                      settings.WeComOAuthAgentID,
+		WeComOAuthSecretConfigured:                             settings.WeComOAuthSecretConfigured,
+		WeComOAuthScope:                                        settings.WeComOAuthScope,
+		WeComOAuthRedirectURL:                                  settings.WeComOAuthRedirectURL,
+		WeComOAuthFrontendRedirectURL:                          settings.WeComOAuthFrontendRedirectURL,
 		OIDCConnectEnabled:                                     settings.OIDCConnectEnabled,
 		OIDCConnectProviderName:                                settings.OIDCConnectProviderName,
 		OIDCConnectClientID:                                    settings.OIDCConnectClientID,
@@ -445,6 +459,11 @@ func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults 
 	data["auth_source_default_wechat_subscriptions"] = authSourceDefaults.WeChat.Subscriptions
 	data["auth_source_default_wechat_grant_on_signup"] = authSourceDefaults.WeChat.GrantOnSignup
 	data["auth_source_default_wechat_grant_on_first_bind"] = authSourceDefaults.WeChat.GrantOnFirstBind
+	data["auth_source_default_wecom_balance"] = authSourceDefaults.WeCom.Balance
+	data["auth_source_default_wecom_concurrency"] = authSourceDefaults.WeCom.Concurrency
+	data["auth_source_default_wecom_subscriptions"] = authSourceDefaults.WeCom.Subscriptions
+	data["auth_source_default_wecom_grant_on_signup"] = authSourceDefaults.WeCom.GrantOnSignup
+	data["auth_source_default_wecom_grant_on_first_bind"] = authSourceDefaults.WeCom.GrantOnFirstBind
 	data["auth_source_default_github_balance"] = authSourceDefaults.GitHub.Balance
 	data["auth_source_default_github_concurrency"] = authSourceDefaults.GitHub.Concurrency
 	data["auth_source_default_github_subscriptions"] = authSourceDefaults.GitHub.Subscriptions
@@ -459,6 +478,7 @@ func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults 
 	data["auth_source_default_linuxdo_platform_quotas"] = authSourceDefaults.LinuxDo.PlatformQuotas
 	data["auth_source_default_oidc_platform_quotas"] = authSourceDefaults.OIDC.PlatformQuotas
 	data["auth_source_default_wechat_platform_quotas"] = authSourceDefaults.WeChat.PlatformQuotas
+	data["auth_source_default_wecom_platform_quotas"] = authSourceDefaults.WeCom.PlatformQuotas
 	data["auth_source_default_github_platform_quotas"] = authSourceDefaults.GitHub.PlatformQuotas
 	data["auth_source_default_google_platform_quotas"] = authSourceDefaults.Google.PlatformQuotas
 	data["auth_source_default_dingtalk_platform_quotas"] = authSourceDefaults.DingTalk.PlatformQuotas

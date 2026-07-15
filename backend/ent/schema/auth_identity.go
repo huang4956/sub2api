@@ -18,6 +18,7 @@ var authProviderTypes = map[string]struct{}{
 	"email":    {},
 	"github":   {},
 	"google":   {},
+	"wecom":    {},
 	"linuxdo":  {},
 	"oidc":     {},
 	"wechat":   {},

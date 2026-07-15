@@ -753,6 +753,7 @@ export default {
         dingtalk: 'DingTalk',
         oidc: '{providerName}',
         wechat: 'WeChat',
+        wecom: 'WeCom',
       },
       notes: {
         emailManagedFromProfile: 'Primary email is managed in the profile form',

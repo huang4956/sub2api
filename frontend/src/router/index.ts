@@ -100,6 +100,26 @@ const routes: RouteRecordRaw[] = [
     }
   },
   {
+    path: '/auth/wecom/callback',
+    name: 'WeComOAuthCallback',
+    component: () => import('@/views/auth/WechatCallbackView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'WeCom OAuth Callback',
+      titleKey: 'auth.wecomCallbackPageTitle'
+    }
+  },
+  {
+    path: '/auth/wecom/mobile',
+    name: 'WeComMobileOAuth',
+    component: () => import('@/views/auth/WeComMobileOAuthView.vue'),
+    meta: {
+      requiresAuth: false,
+      title: 'WeCom Mobile OAuth',
+      titleKey: 'auth.wecomCallbackPageTitle'
+    }
+  },
+  {
     path: '/auth/wechat/payment/callback',
     name: 'WeChatPaymentOAuthCallback',
     component: () => import('@/views/auth/WechatPaymentCallbackView.vue'),
@@ -222,6 +242,18 @@ const routes: RouteRecordRaw[] = [
     path: '/usage',
     name: 'Usage',
     component: () => import('@/views/user/UsageView.vue'),
+    meta: {
+      requiresAuth: true,
+      requiresAdmin: false,
+      title: 'Usage Records',
+      titleKey: 'usage.title',
+      descriptionKey: 'usage.description'
+    }
+  },
+  {
+    path: '/usage-only',
+    name: 'UsageOnly',
+    component: () => import('@/views/user/UsageOnlyView.vue'),
     meta: {
       requiresAuth: true,
       requiresAdmin: false,
@@ -499,7 +531,8 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Account Management',
       titleKey: 'admin.accounts.title',
-      descriptionKey: 'admin.accounts.description'
+      descriptionKey: 'admin.accounts.description',
+      allowsUsageViewer: true
     }
   },
   {
@@ -711,6 +744,8 @@ const BACKEND_MODE_CALLBACK_PATHS = [
   '/auth/dingtalk/email-completion',
   '/auth/oidc/callback',
   '/auth/wechat/callback',
+  '/auth/wecom/callback',
+  '/auth/wecom/mobile',
   '/auth/wechat/payment/callback',
 ]
 const BACKEND_MODE_PENDING_AUTH_PATHS = ['/register', '/email-verify']
@@ -755,6 +790,7 @@ router.beforeEach(async (to, _from, next) => {
   // Check if route requires authentication
   const requiresAuth = to.meta.requiresAuth !== false // Default to true
   const requiresAdmin = to.meta.requiresAdmin === true
+  const allowsUsageViewer = to.meta.allowsUsageViewer === true
 
   if (to.path === '/setup') {
     try {
@@ -772,6 +808,10 @@ router.beforeEach(async (to, _from, next) => {
   if (!requiresAuth) {
     // If already authenticated and trying to access login/register, redirect to appropriate dashboard
     if (authStore.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
+      if (authStore.isUsageViewer) {
+        next('/usage-only')
+        return
+      }
       // In backend mode, non-admin users should NOT be redirected away from login
       // (they are blocked from all protected routes, so redirecting would cause a loop)
       if (appStore.backendModeEnabled && !authStore.isAdmin) {
@@ -801,6 +841,15 @@ router.beforeEach(async (to, _from, next) => {
       path: '/login',
       query: { redirect: to.fullPath } // Save intended destination
     })
+    return
+  }
+
+  if (authStore.isUsageViewer) {
+    if (to.path === '/usage-only' || (requiresAdmin && allowsUsageViewer)) {
+      next()
+      return
+    }
+    next('/usage-only')
     return
   }
 

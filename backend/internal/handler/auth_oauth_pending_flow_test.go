@@ -64,6 +64,27 @@ func TestApplySuggestedProfileToCompletionResponseKeepsExistingPayloadValues(t *
 	require.Equal(t, true, payload["adoption_required"])
 }
 
+func TestScrubPendingOAuthCompletionResponseForStorageRemovesTokenPair(t *testing.T) {
+	payload := map[string]any{
+		"access_token":  "access-secret",
+		"refresh_token": "refresh-secret",
+		"expires_in":    3600,
+		"token_type":    "Bearer",
+		"redirect":      "/dashboard",
+		"step":          oauthPendingChoiceStep,
+	}
+
+	got := scrubPendingOAuthCompletionResponseForStorage(payload)
+
+	require.NotContains(t, got, "access_token")
+	require.NotContains(t, got, "refresh_token")
+	require.NotContains(t, got, "expires_in")
+	require.NotContains(t, got, "token_type")
+	require.Equal(t, "/dashboard", got["redirect"])
+	require.Equal(t, oauthPendingChoiceStep, got["step"])
+	require.Equal(t, "access-secret", payload["access_token"])
+}
+
 func TestSetOAuthPendingSessionCookieUsesProviderCompletionPathPrefix(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ginCtx, _ := gin.CreateTestContext(recorder)
@@ -806,6 +827,76 @@ func TestExchangePendingOAuthCompletionExistingLoginWithSuggestedProfileSkipsAdo
 	require.Equal(t, "/dashboard", completion["redirect"])
 }
 
+func TestExchangePendingOAuthCompletionWeComEmailMatchSkipsAdoptionPromptAndBindsIdentity(t *testing.T) {
+	handler, client := newOAuthPendingFlowTestHandler(t, false)
+	ctx := context.Background()
+
+	userEntity, err := client.User.Create().
+		SetEmail("wecom-user@example.com").
+		SetUsername("wecom-user").
+		SetPasswordHash("hash").
+		SetRole(service.RoleUser).
+		SetStatus(service.StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	session, err := client.PendingAuthSession.Create().
+		SetSessionToken("wecom-email-match-session-token").
+		SetIntent("login").
+		SetProviderType("wecom").
+		SetProviderKey(weComOAuthProviderKey).
+		SetProviderSubject("wwcorp/zhangsan").
+		SetTargetUserID(userEntity.ID).
+		SetResolvedEmail(userEntity.Email).
+		SetBrowserSessionKey("wecom-email-match-browser-session-key").
+		SetUpstreamIdentityClaims(map[string]any{
+			"email":                  userEntity.Email,
+			"wecom_email":            userEntity.Email,
+			"username":               "zhangsan",
+			"suggested_display_name": "张三",
+			"suggested_avatar_url":   "https://cdn.example/wecom.png",
+		}).
+		SetLocalFlowState(map[string]any{
+			oauthCompletionResponseKey: map[string]any{
+				"redirect": "/dashboard",
+			},
+		}).
+		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/pending/exchange", nil)
+	req.AddCookie(&http.Cookie{Name: oauthPendingSessionCookieName, Value: encodeCookieValue(session.SessionToken)})
+	req.AddCookie(&http.Cookie{Name: oauthPendingBrowserCookieName, Value: encodeCookieValue(session.BrowserSessionKey)})
+	ginCtx.Request = req
+
+	handler.ExchangePendingOAuthCompletion(ginCtx)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	payload := decodeJSONResponseData(t, recorder)
+	require.NotEmpty(t, payload["access_token"])
+	require.Equal(t, "/dashboard", payload["redirect"])
+	require.Equal(t, "张三", payload["suggested_display_name"])
+	require.NotContains(t, payload, "adoption_required")
+
+	identity, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.ProviderTypeEQ("wecom"),
+			authidentity.ProviderKeyEQ(weComOAuthProviderKey),
+			authidentity.ProviderSubjectEQ("wwcorp/zhangsan"),
+			authidentity.UserIDEQ(userEntity.ID),
+		).
+		Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, userEntity.ID, identity.UserID)
+
+	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
+	require.NoError(t, err)
+	require.NotNil(t, storedSession.ConsumedAt)
+}
+
 func TestExchangePendingOAuthCompletionBlocksBackendModeBeforeReturningTokenPayload(t *testing.T) {
 	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
 		settingValues: map[string]string{
@@ -1048,6 +1139,141 @@ func TestCreateOIDCOAuthAccountCreatesUserBindsIdentityAndConsumesSession(t *tes
 	storedSession, err := client.PendingAuthSession.Get(ctx, session.ID)
 	require.NoError(t, err)
 	require.NotNil(t, storedSession.ConsumedAt)
+}
+
+func TestCreateWeComOAuthAccountRequiresVerifyCode(t *testing.T) {
+	handler, client := newOAuthPendingFlowTestHandler(t, false)
+	ctx := context.Background()
+
+	session := createWeComCreateAccountPendingSession(t, client, "wecom-create-account-session-token", "wwcorp/user-123")
+
+	body := bytes.NewBufferString(`{"email":"fresh-wecom@example.com","password":"secret-123","adopt_display_name":true}`)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/wecom/create-account", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: oauthPendingSessionCookieName, Value: encodeCookieValue(session.SessionToken)})
+	req.AddCookie(&http.Cookie{Name: oauthPendingBrowserCookieName, Value: encodeCookieValue("wecom-create-account-browser-session-key")})
+	ginCtx.Request = req
+
+	handler.CreateWeComOAuthAccount(ginCtx)
+
+	require.NotEqual(t, http.StatusOK, recorder.Code)
+
+	createdUserCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh-wecom@example.com")).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, createdUserCount)
+
+	identityCount, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.ProviderTypeEQ("wecom"),
+			authidentity.ProviderKeyEQ("wecom-main"),
+			authidentity.ProviderSubjectEQ("wwcorp/user-123"),
+		).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, identityCount)
+}
+
+func TestCreateWeComOAuthAccountDevSimpleModeCanTrustEnteredEmail(t *testing.T) {
+	t.Setenv(weComDevTrustEmailEnv, "true")
+	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		cfg: &config.Config{RunMode: config.RunModeSimple},
+	})
+	ctx := context.Background()
+
+	session := createWeComCreateAccountPendingSession(t, client, "wecom-dev-create-account-session-token", "wwcorp/dev-user-123")
+
+	body := bytes.NewBufferString(`{"email":"fresh-wecom-dev@example.com","password":"secret-123","adopt_display_name":true}`)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/wecom/create-account", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: oauthPendingSessionCookieName, Value: encodeCookieValue(session.SessionToken)})
+	req.AddCookie(&http.Cookie{Name: oauthPendingBrowserCookieName, Value: encodeCookieValue("wecom-create-account-browser-session-key")})
+	ginCtx.Request = req
+
+	handler.CreateWeComOAuthAccount(ginCtx)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+	require.NotEmpty(t, payload["access_token"])
+	require.NotEmpty(t, payload["refresh_token"])
+
+	createdUser, err := client.User.Query().Where(dbuser.EmailEQ("fresh-wecom-dev@example.com")).Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "wecom", createdUser.SignupSource)
+	require.Equal(t, "张三", createdUser.Username)
+
+	identity, err := client.AuthIdentity.Query().
+		Where(
+			authidentity.ProviderTypeEQ("wecom"),
+			authidentity.ProviderKeyEQ("wecom-main"),
+			authidentity.ProviderSubjectEQ("wwcorp/dev-user-123"),
+		).
+		Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, createdUser.ID, identity.UserID)
+}
+
+func TestCreateWeComOAuthAccountDevTrustEnvIgnoredOutsideSimpleMode(t *testing.T) {
+	t.Setenv(weComDevTrustEmailEnv, "true")
+	handler, client := newOAuthPendingFlowTestHandlerWithDependencies(t, oauthPendingFlowTestHandlerOptions{
+		cfg: &config.Config{RunMode: config.RunModeStandard},
+	})
+	ctx := context.Background()
+
+	session := createWeComCreateAccountPendingSession(t, client, "wecom-standard-create-account-session-token", "wwcorp/standard-user-123")
+
+	body := bytes.NewBufferString(`{"email":"fresh-wecom-standard@example.com","password":"secret-123","adopt_display_name":true}`)
+	recorder := httptest.NewRecorder()
+	ginCtx, _ := gin.CreateTestContext(recorder)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/oauth/wecom/create-account", body)
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(&http.Cookie{Name: oauthPendingSessionCookieName, Value: encodeCookieValue(session.SessionToken)})
+	req.AddCookie(&http.Cookie{Name: oauthPendingBrowserCookieName, Value: encodeCookieValue("wecom-create-account-browser-session-key")})
+	ginCtx.Request = req
+
+	handler.CreateWeComOAuthAccount(ginCtx)
+
+	require.NotEqual(t, http.StatusOK, recorder.Code)
+
+	createdUserCount, err := client.User.Query().Where(dbuser.EmailEQ("fresh-wecom-standard@example.com")).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 0, createdUserCount)
+}
+
+func createWeComCreateAccountPendingSession(
+	t *testing.T,
+	client *dbent.Client,
+	sessionToken string,
+	providerSubject string,
+) *dbent.PendingAuthSession {
+	t.Helper()
+	session, err := client.PendingAuthSession.Create().
+		SetSessionToken(sessionToken).
+		SetIntent("login").
+		SetProviderType("wecom").
+		SetProviderKey("wecom-main").
+		SetProviderSubject(providerSubject).
+		SetBrowserSessionKey("wecom-create-account-browser-session-key").
+		SetUpstreamIdentityClaims(map[string]any{
+			"username":               "张三",
+			"suggested_display_name": "张三",
+		}).
+		SetLocalFlowState(map[string]any{
+			oauthCompletionResponseKey: map[string]any{
+				"step":          oauthPendingChoiceStep,
+				"choice_reason": "wecom_email_missing",
+			},
+		}).
+		SetRedirectTo("/profile").
+		SetExpiresAt(time.Now().UTC().Add(10 * time.Minute)).
+		Save(context.Background())
+	require.NoError(t, err)
+	return session
 }
 
 func TestCreateOIDCOAuthAccountAppliesPromoCodeFromPendingSession(t *testing.T) {
@@ -2367,6 +2593,7 @@ type oauthPendingFlowTestHandlerOptions struct {
 	invitationEnabled  bool
 	emailVerifyEnabled bool
 	emailCache         service.EmailCache
+	cfg                *config.Config
 	settingValues      map[string]string
 	promoRepo          service.PromoCodeRepository
 	defaultSubAssigner service.DefaultSubscriptionAssigner
@@ -2442,6 +2669,9 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 			UserConcurrency: 1,
 		},
 	}
+	if options.cfg != nil {
+		cfg.RunMode = options.cfg.RunMode
+	}
 	settingValues := map[string]string{
 		service.SettingKeyRegistrationEnabled:              "true",
 		service.SettingKeyInvitationCodeEnabled:            boolSettingValue(options.invitationEnabled),
@@ -2504,6 +2734,7 @@ CREATE TABLE IF NOT EXISTS user_affiliates (
 
 	return &AuthHandler{
 		authService:  authSvc,
+		cfg:          cfg,
 		userService:  userSvc,
 		settingSvc:   settingSvc,
 		promoService: promoService,

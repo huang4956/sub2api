@@ -9,19 +9,20 @@ import (
 )
 
 type User struct {
-	ID            int64      `json:"id"`
-	Email         string     `json:"email"`
-	Username      string     `json:"username"`
-	Role          string     `json:"role"`
-	Balance       float64    `json:"balance"`
-	FrozenBalance float64    `json:"frozen_balance"`
-	Concurrency   int        `json:"concurrency"`
-	Status        string     `json:"status"`
-	AllowedGroups []int64    `json:"allowed_groups"`
-	LastActiveAt  *time.Time `json:"last_active_at,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
+	ID              int64      `json:"id"`
+	Email           string     `json:"email"`
+	Username        string     `json:"username"`
+	Role            string     `json:"role"`
+	Balance         float64    `json:"balance"`
+	FrozenBalance   float64    `json:"frozen_balance"`
+	Concurrency     int        `json:"concurrency"`
+	Status          string     `json:"status"`
+	AllowedGroups   []int64    `json:"allowed_groups"`
+	AllowedAccounts []int64    `json:"allowed_accounts"`
+	LastActiveAt    *time.Time `json:"last_active_at,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	DeletedAt       *time.Time `json:"deleted_at,omitempty"`
 
 	// 余额不足通知
 	BalanceNotifyEnabled       bool               `json:"balance_notify_enabled"`
@@ -290,6 +291,38 @@ type Account struct {
 	Groups   []*Group `json:"groups,omitempty"`
 }
 
+type UsageViewerAccount struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	Type     string `json:"type"`
+
+	DisplayEmail string `json:"display_email,omitempty"`
+
+	Concurrency    int     `json:"concurrency"`
+	LoadFactor     *int    `json:"load_factor,omitempty"`
+	Priority       int     `json:"priority"`
+	RateMultiplier float64 `json:"rate_multiplier"`
+	Status         string  `json:"status"`
+
+	LastUsedAt         *time.Time `json:"last_used_at"`
+	ExpiresAt          *int64     `json:"expires_at"`
+	AutoPauseOnExpired bool       `json:"auto_pause_on_expired"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+
+	Schedulable      bool       `json:"schedulable"`
+	RateLimitedAt    *time.Time `json:"rate_limited_at"`
+	RateLimitResetAt *time.Time `json:"rate_limit_reset_at"`
+	OverloadUntil    *time.Time `json:"overload_until"`
+
+	TempUnschedulableUntil *time.Time `json:"temp_unschedulable_until"`
+
+	SessionWindowStart  *time.Time `json:"session_window_start"`
+	SessionWindowEnd    *time.Time `json:"session_window_end"`
+	SessionWindowStatus string     `json:"session_window_status"`
+}
+
 type AccountGroup struct {
 	AccountID int64     `json:"account_id"`
 	GroupID   int64     `json:"group_id"`
@@ -307,6 +340,7 @@ type Proxy struct {
 	Host      string    `json:"host"`
 	Port      int       `json:"port"`
 	Username  string    `json:"username"`
+	BasePath  string    `json:"base_path,omitempty"`
 	Password  string    `json:"-"`
 	Status    string    `json:"status"`
 	CreatedAt time.Time `json:"created_at"`

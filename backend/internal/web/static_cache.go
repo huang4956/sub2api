@@ -8,9 +8,14 @@ import (
 	"strings"
 )
 
-// Vite emits content-hashed filenames under assets/, so the backend can apply
-// immutable caching without relying on a reverse proxy to classify paths.
-const staticAssetsCacheControl = "public, max-age=31536000, immutable"
+const (
+	// Vite emits content-hashed filenames under assets/, so long-lived immutable
+	// caching is safe without relying on a reverse proxy.
+	staticAssetsCacheControl = "public, max-age=31536000, immutable"
+	// Fixed-name assets may be replaced by a release or data/public override.
+	// Keep them cacheable while requiring revalidation before reuse.
+	fixedAssetCacheControl = "public, max-age=0, must-revalidate"
+)
 
 // isFingerprintedEmbeddedAssetPath reports whether a cleaned URL path refers to
 // a Vite asset whose filename contains the default eight-character build hash.
@@ -43,11 +48,17 @@ func isFingerprintedEmbeddedAssetPath(cleanPath string) bool {
 	return true
 }
 
-// applyStaticAssetCacheHeaders sets Cache-Control for long-cacheable static paths.
-// index.html / SPA routes must keep no-cache and are not handled here.
+// applyStaticAssetCacheHeaders sets immutable caching for hashed assets and
+// revalidation caching for replaceable fixed-name assets. Other paths are untouched.
 func applyStaticAssetCacheHeaders(header http.Header, cleanPath string) {
-	if header == nil || !isFingerprintedEmbeddedAssetPath(cleanPath) {
+	if header == nil {
 		return
 	}
-	header.Set("Cache-Control", staticAssetsCacheControl)
+	cleanPath = strings.TrimPrefix(cleanPath, "/")
+	switch {
+	case isFingerprintedEmbeddedAssetPath(cleanPath):
+		header.Set("Cache-Control", staticAssetsCacheControl)
+	case cleanPath == "logo.png" || cleanPath == "favicon.ico":
+		header.Set("Cache-Control", fixedAssetCacheControl)
+	}
 }

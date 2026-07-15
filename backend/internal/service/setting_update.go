@@ -95,6 +95,15 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	if settings.WeChatConnectFrontendRedirectURL == "" {
 		settings.WeChatConnectFrontendRedirectURL = defaultWeChatConnectFrontend
 	}
+	settings.WeComOAuthCorpID = strings.TrimSpace(settings.WeComOAuthCorpID)
+	settings.WeComOAuthAgentID = strings.TrimSpace(settings.WeComOAuthAgentID)
+	settings.WeComOAuthSecret = strings.TrimSpace(settings.WeComOAuthSecret)
+	settings.WeComOAuthScope = normalizeWeComOAuthScope(settings.WeComOAuthScope)
+	settings.WeComOAuthRedirectURL = strings.TrimSpace(settings.WeComOAuthRedirectURL)
+	settings.WeComOAuthFrontendRedirectURL = strings.TrimSpace(settings.WeComOAuthFrontendRedirectURL)
+	if settings.WeComOAuthFrontendRedirectURL == "" {
+		settings.WeComOAuthFrontendRedirectURL = defaultWeComOAuthFrontend
+	}
 	settings.GitHubOAuthRedirectURL = strings.TrimSpace(settings.GitHubOAuthRedirectURL)
 	settings.GitHubOAuthFrontendRedirectURL = strings.TrimSpace(settings.GitHubOAuthFrontendRedirectURL)
 	if settings.GitHubOAuthFrontendRedirectURL == "" {
@@ -248,6 +257,17 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	}
 	if settings.WeChatConnectMobileAppSecret != "" {
 		updates[SettingKeyWeChatConnectMobileAppSecret] = settings.WeChatConnectMobileAppSecret
+	}
+
+	// WeCom / 企业微信 OAuth 登录
+	updates[SettingKeyWeComOAuthEnabled] = strconv.FormatBool(settings.WeComOAuthEnabled)
+	updates[SettingKeyWeComOAuthCorpID] = settings.WeComOAuthCorpID
+	updates[SettingKeyWeComOAuthAgentID] = settings.WeComOAuthAgentID
+	updates[SettingKeyWeComOAuthScope] = settings.WeComOAuthScope
+	updates[SettingKeyWeComOAuthRedirectURL] = settings.WeComOAuthRedirectURL
+	updates[SettingKeyWeComOAuthFrontendRedirectURL] = settings.WeComOAuthFrontendRedirectURL
+	if settings.WeComOAuthSecret != "" {
+		updates[SettingKeyWeComOAuthSecret] = settings.WeComOAuthSecret
 	}
 
 	// OEM设置
@@ -449,6 +469,7 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 		settings.LinuxDo.Subscriptions,
 		settings.OIDC.Subscriptions,
 		settings.WeChat.Subscriptions,
+		settings.WeCom.Subscriptions,
 		settings.GitHub.Subscriptions,
 		settings.Google.Subscriptions,
 		settings.DingTalk.Subscriptions,
@@ -467,6 +488,7 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 		{"linuxdo", settings.LinuxDo.PlatformQuotas},
 		{"oidc", settings.OIDC.PlatformQuotas},
 		{"wechat", settings.WeChat.PlatformQuotas},
+		{"wecom", settings.WeCom.PlatformQuotas},
 		{"github", settings.GitHub.PlatformQuotas},
 		{"google", settings.Google.PlatformQuotas},
 		{"dingtalk", settings.DingTalk.PlatformQuotas},
@@ -478,11 +500,12 @@ func (s *SettingService) buildAuthSourceDefaultUpdates(ctx context.Context, sett
 		}
 	}
 
-	updates := make(map[string]string, 36)
+	updates := make(map[string]string, 37)
 	writeProviderDefaultGrantUpdates(updates, emailAuthSourceDefaultKeys, settings.Email)
 	writeProviderDefaultGrantUpdates(updates, linuxDoAuthSourceDefaultKeys, settings.LinuxDo)
 	writeProviderDefaultGrantUpdates(updates, oidcAuthSourceDefaultKeys, settings.OIDC)
 	writeProviderDefaultGrantUpdates(updates, weChatAuthSourceDefaultKeys, settings.WeChat)
+	writeProviderDefaultGrantUpdates(updates, weComAuthSourceDefaultKeys, settings.WeCom)
 	writeProviderDefaultGrantUpdates(updates, gitHubAuthSourceDefaultKeys, settings.GitHub)
 	writeProviderDefaultGrantUpdates(updates, googleAuthSourceDefaultKeys, settings.Google)
 	writeProviderDefaultGrantUpdates(updates, dingTalkAuthSourceDefaultKeys, settings.DingTalk)

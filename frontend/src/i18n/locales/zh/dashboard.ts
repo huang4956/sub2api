@@ -758,6 +758,7 @@ export default {
         dingtalk: '钉钉',
         oidc: '{providerName}',
         wechat: '微信',
+        wecom: '企业微信',
       },
       notes: {
         emailManagedFromProfile: '主邮箱在资料表单中管理',
