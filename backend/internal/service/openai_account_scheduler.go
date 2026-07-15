@@ -1,12 +1,12 @@
 package service
 
 import (
-	"container/heap"
 	"context"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -33,6 +33,13 @@ const (
 	openAIQuotaHeadroomNeutralFactor      = 0.5
 	openAIQuotaHeadroomSecondaryLowRemain = 0.10
 	openAIQuotaHeadroomSnapshotStaleAfter = 8 * time.Hour
+)
+
+const (
+	openAIAccountRuntimeStatsMaxEntries = 10000
+	openAIAccountRuntimeStatsTrimBatch  = 1000
+	openAIAccountRuntimeStatsStaleTTL   = 24 * time.Hour
+	openAIAccountRuntimeStatsSweepEvery = time.Minute
 )
 
 type cachedOpenAIAdvancedSchedulerSetting struct {
@@ -166,11 +173,14 @@ func (m *openAIAccountSchedulerMetrics) recordSwitch() {
 type openAIAccountRuntimeStats struct {
 	accounts     sync.Map
 	accountCount atomic.Int64
+	lastSweep    atomic.Int64
+	sweepMu      sync.Mutex
 }
 
 type openAIAccountRuntimeStat struct {
 	errorRateEWMABits atomic.Uint64
 	ttftEWMABits      atomic.Uint64
+	lastUsedUnixNano  atomic.Int64
 }
 
 func newOpenAIAccountRuntimeStats() *openAIAccountRuntimeStats {
@@ -178,22 +188,27 @@ func newOpenAIAccountRuntimeStats() *openAIAccountRuntimeStats {
 }
 
 func (s *openAIAccountRuntimeStats) loadOrCreate(accountID int64) *openAIAccountRuntimeStat {
+	now := time.Now()
 	if value, ok := s.accounts.Load(accountID); ok {
 		stat, _ := value.(*openAIAccountRuntimeStat)
 		if stat != nil {
+			stat.lastUsedUnixNano.Store(now.UnixNano())
 			return stat
 		}
 	}
 
 	stat := &openAIAccountRuntimeStat{}
 	stat.ttftEWMABits.Store(math.Float64bits(math.NaN()))
+	stat.lastUsedUnixNano.Store(now.UnixNano())
 	actual, loaded := s.accounts.LoadOrStore(accountID, stat)
 	if !loaded {
 		s.accountCount.Add(1)
+		s.sweep(now, s.accountCount.Load() > openAIAccountRuntimeStatsMaxEntries)
 		return stat
 	}
 	existing, _ := actual.(*openAIAccountRuntimeStat)
 	if existing != nil {
+		existing.lastUsedUnixNano.Store(now.UnixNano())
 		return existing
 	}
 	return stat
@@ -255,12 +270,74 @@ func (s *openAIAccountRuntimeStats) snapshot(accountID int64) (errorRate float64
 	if stat == nil {
 		return 0, 0, false
 	}
+	stat.lastUsedUnixNano.Store(time.Now().UnixNano())
 	errorRate = clamp01(math.Float64frombits(stat.errorRateEWMABits.Load()))
 	ttftValue := math.Float64frombits(stat.ttftEWMABits.Load())
 	if math.IsNaN(ttftValue) {
 		return errorRate, 0, false
 	}
 	return errorRate, ttftValue, true
+}
+
+func (s *openAIAccountRuntimeStats) delete(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	if _, loaded := s.accounts.LoadAndDelete(accountID); loaded {
+		s.accountCount.Add(-1)
+	}
+}
+
+func (s *openAIAccountRuntimeStats) sweep(now time.Time, force bool) {
+	if s == nil {
+		return
+	}
+	lastSweep := time.Unix(0, s.lastSweep.Load())
+	if !force && !lastSweep.IsZero() && now.Sub(lastSweep) < openAIAccountRuntimeStatsSweepEvery {
+		return
+	}
+	s.sweepMu.Lock()
+	defer s.sweepMu.Unlock()
+	lastSweep = time.Unix(0, s.lastSweep.Load())
+	if !force && !lastSweep.IsZero() && now.Sub(lastSweep) < openAIAccountRuntimeStatsSweepEvery {
+		return
+	}
+	s.lastSweep.Store(now.UnixNano())
+
+	type candidate struct {
+		accountID int64
+		lastUsed  int64
+	}
+	candidates := make([]candidate, 0, s.size())
+	cutoff := now.Add(-openAIAccountRuntimeStatsStaleTTL).UnixNano()
+	s.accounts.Range(func(key, value any) bool {
+		accountID, idOK := key.(int64)
+		stat, statOK := value.(*openAIAccountRuntimeStat)
+		if !idOK || !statOK || stat == nil {
+			if idOK {
+				s.delete(accountID)
+			}
+			return true
+		}
+		lastUsed := stat.lastUsedUnixNano.Load()
+		if lastUsed <= cutoff {
+			s.delete(accountID)
+			return true
+		}
+		candidates = append(candidates, candidate{accountID: accountID, lastUsed: lastUsed})
+		return true
+	})
+	if s.size() <= openAIAccountRuntimeStatsMaxEntries {
+		return
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].lastUsed < candidates[j].lastUsed })
+	targetSize := openAIAccountRuntimeStatsMaxEntries - openAIAccountRuntimeStatsTrimBatch
+	for _, candidate := range candidates {
+		if s.size() <= targetSize {
+			break
+		}
+		s.delete(candidate.accountID)
+	}
 }
 
 func (s *openAIAccountRuntimeStats) size() int {
@@ -513,13 +590,14 @@ func (s *defaultOpenAIAccountScheduler) shouldEscapeStickyAccount(accountID int6
 }
 
 type openAIAccountCandidateScore struct {
-	account   *Account
-	loadInfo  *AccountLoadInfo
-	score     float64
-	priority  int
-	errorRate float64
-	ttft      float64
-	hasTTFT   bool
+	account    *Account
+	loadInfo   *AccountLoadInfo
+	channelKey string
+	score      float64
+	priority   int
+	errorRate  float64
+	ttft       float64
+	hasTTFT    bool
 }
 
 type openAIAccountCandidateHeap []openAIAccountCandidateScore
@@ -569,6 +647,65 @@ func isOpenAIAccountCandidateBetter(left openAIAccountCandidateScore, right open
 	return left.account.ID < right.account.ID
 }
 
+func compareOpenAIAccountCandidates(left, right openAIAccountCandidateScore) int {
+	switch {
+	case isOpenAIAccountCandidateBetter(left, right):
+		return -1
+	case isOpenAIAccountCandidateBetter(right, left):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func isOpenAIAccountCandidateWorse(left, right openAIAccountCandidateScore) bool {
+	return isOpenAIAccountCandidateBetter(right, left)
+}
+
+func siftDownOpenAIAccountCandidateHeap(items []openAIAccountCandidateScore, root int) {
+	for {
+		child := root*2 + 1
+		if child >= len(items) {
+			return
+		}
+		if right := child + 1; right < len(items) && isOpenAIAccountCandidateWorse(items[right], items[child]) {
+			child = right
+		}
+		if !isOpenAIAccountCandidateWorse(items[child], items[root]) {
+			return
+		}
+		items[root], items[child] = items[child], items[root]
+		root = child
+	}
+}
+
+func initOpenAIAccountCandidateHeap(items []openAIAccountCandidateScore) {
+	for root := len(items)/2 - 1; root >= 0; root-- {
+		siftDownOpenAIAccountCandidateHeap(items, root)
+	}
+}
+
+func selectSmallTopKOpenAICandidates(candidates []openAIAccountCandidateScore, topK int) []openAIAccountCandidateScore {
+	best := make([]openAIAccountCandidateScore, 0, topK)
+	for _, candidate := range candidates {
+		insertAt := 0
+		for insertAt < len(best) && !isOpenAIAccountCandidateBetter(candidate, best[insertAt]) {
+			insertAt++
+		}
+		if len(best) < topK {
+			best = append(best, openAIAccountCandidateScore{})
+			copy(best[insertAt+1:], best[insertAt:len(best)-1])
+			best[insertAt] = candidate
+			continue
+		}
+		if insertAt < topK {
+			copy(best[insertAt+1:], best[insertAt:topK-1])
+			best[insertAt] = candidate
+		}
+	}
+	return best
+}
+
 func selectTopKOpenAICandidates(candidates []openAIAccountCandidateScore, topK int) []openAIAccountCandidateScore {
 	if len(candidates) == 0 {
 		return nil
@@ -578,29 +715,29 @@ func selectTopKOpenAICandidates(candidates []openAIAccountCandidateScore, topK i
 	}
 	if topK >= len(candidates) {
 		ranked := append([]openAIAccountCandidateScore(nil), candidates...)
-		sort.Slice(ranked, func(i, j int) bool {
-			return isOpenAIAccountCandidateBetter(ranked[i], ranked[j])
-		})
+		slices.SortFunc(ranked, compareOpenAIAccountCandidates)
 		return ranked
 	}
+	// The configured scheduler pool is normally small (default 7). Maintaining
+	// a sorted bounded slice avoids interface boxing and a second result
+	// allocation on this request hot path.
+	if topK <= 16 && len(candidates) <= 64 {
+		return selectSmallTopKOpenAICandidates(candidates, topK)
+	}
 
-	best := make(openAIAccountCandidateHeap, 0, topK)
-	for _, candidate := range candidates {
-		if len(best) < topK {
-			heap.Push(&best, candidate)
-			continue
-		}
+	best := make(openAIAccountCandidateHeap, topK)
+	copy(best, candidates[:topK])
+	initOpenAIAccountCandidateHeap(best)
+	for _, candidate := range candidates[topK:] {
 		if isOpenAIAccountCandidateBetter(candidate, best[0]) {
 			best[0] = candidate
-			heap.Fix(&best, 0)
+			siftDownOpenAIAccountCandidateHeap(best, 0)
 		}
 	}
 
 	ranked := make([]openAIAccountCandidateScore, len(best))
 	copy(ranked, best)
-	sort.Slice(ranked, func(i, j int) bool {
-		return isOpenAIAccountCandidateBetter(ranked[i], ranked[j])
-	})
+	slices.SortFunc(ranked, compareOpenAIAccountCandidates)
 	return ranked
 }
 
@@ -663,55 +800,7 @@ func buildOpenAIWeightedSelectionOrder(
 	candidates []openAIAccountCandidateScore,
 	req OpenAIAccountScheduleRequest,
 ) []openAIAccountCandidateScore {
-	if len(candidates) <= 1 {
-		return append([]openAIAccountCandidateScore(nil), candidates...)
-	}
-
-	pool := append([]openAIAccountCandidateScore(nil), candidates...)
-	weights := make([]float64, len(pool))
-	minScore := pool[0].score
-	for i := 1; i < len(pool); i++ {
-		if pool[i].score < minScore {
-			minScore = pool[i].score
-		}
-	}
-	for i := range pool {
-		// 将 top-K 分值平移到正区间，避免“单一最高分账号”长期垄断。
-		weight := (pool[i].score - minScore) + 1.0
-		if math.IsNaN(weight) || math.IsInf(weight, 0) || weight <= 0 {
-			weight = 1.0
-		}
-		weights[i] = weight
-	}
-
-	order := make([]openAIAccountCandidateScore, 0, len(pool))
-	rng := newOpenAISelectionRNG(deriveOpenAISelectionSeed(req))
-	for len(pool) > 0 {
-		total := 0.0
-		for _, w := range weights {
-			total += w
-		}
-
-		selectedIdx := 0
-		if total > 0 {
-			r := rng.nextFloat64() * total
-			acc := 0.0
-			for i, w := range weights {
-				acc += w
-				if r <= acc {
-					selectedIdx = i
-					break
-				}
-			}
-		} else {
-			selectedIdx = int(rng.nextUint64() % uint64(len(pool)))
-		}
-
-		order = append(order, pool[selectedIdx])
-		pool = append(pool[:selectedIdx], pool[selectedIdx+1:]...)
-		weights = append(weights[:selectedIdx], weights[selectedIdx+1:]...)
-	}
-	return order
+	return buildOpenAIChannelAwareWeightedSelectionOrder(candidates, req)
 }
 
 func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
@@ -731,11 +820,12 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAIAccountLoadPlan(
 			errorRate, ttft, hasTTFT = s.stats.snapshot(account.ID)
 		}
 		allCandidates = append(allCandidates, openAIAccountCandidateScore{
-			account:   account,
-			loadInfo:  loadInfo,
-			errorRate: errorRate,
-			ttft:      ttft,
-			hasTTFT:   hasTTFT,
+			account:    account,
+			loadInfo:   loadInfo,
+			channelKey: openAIUpstreamChannelKey(account),
+			errorRate:  errorRate,
+			ttft:       ttft,
+			hasTTFT:    hasTTFT,
 		})
 	}
 
@@ -901,7 +991,7 @@ func (s *defaultOpenAIAccountScheduler) buildOpenAISelectionOrder(
 		if groupTopK > len(pool) {
 			groupTopK = len(pool)
 		}
-		ranked := selectTopKOpenAICandidates(pool, groupTopK)
+		ranked := selectTopKOpenAICandidatesByChannel(pool, groupTopK)
 		if req.StickyWeighted {
 			for _, stickyID := range []int64{req.StickyPreviousAccountID, req.StickyAccountID} {
 				if stickyID <= 0 {

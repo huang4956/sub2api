@@ -34,6 +34,57 @@ func TestLoadServerTimingConfig(t *testing.T) {
 	})
 }
 
+func TestLoadDeploymentWorkerModes(t *testing.T) {
+	t.Run("auto is the default worker candidate", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, DeploymentModeStandalone, cfg.Deployment.Mode)
+		require.Equal(t, WorkerModeAuto, cfg.Deployment.WorkerMode())
+		require.True(t, cfg.Deployment.WorkerEnabledResolved())
+		require.NotEmpty(t, cfg.Deployment.NodeName)
+	})
+
+	t.Run("explicit api-only node keeps worker disabled", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("DEPLOYMENT_MODE", DeploymentModeMultiInstance)
+		t.Setenv("NODE_NAME", "api-only-01")
+		t.Setenv("WORKER_ENABLED", "false")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, DeploymentModeMultiInstance, cfg.Deployment.Mode)
+		require.Equal(t, "api-only-01", cfg.Deployment.NodeName)
+		require.Equal(t, WorkerModeDisabled, cfg.Deployment.WorkerMode())
+		require.False(t, cfg.Deployment.WorkerEnabledResolved())
+	})
+}
+
+func TestLoadGatewayMaxLineSizeDefault(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 40*1024*1024, cfg.Gateway.MaxLineSize)
+}
+
+func TestLoadDurableBillingQueueDefaultsAndOverride(t *testing.T) {
+	t.Run("enabled by default", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.True(t, cfg.Billing.Queue.Enabled)
+		require.Equal(t, 4, cfg.Billing.Queue.ConsumerCount)
+		require.Equal(t, 128, cfg.Billing.Queue.ReadBatchSize)
+	})
+
+	t.Run("disabled by environment", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		t.Setenv("BILLING_QUEUE_ENABLED", "false")
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.False(t, cfg.Billing.Queue.Enabled)
+	})
+}
+
 func TestLoadForBootstrapAllowsMissingJWTSecret(t *testing.T) {
 	viper.Reset()
 	t.Setenv("JWT_SECRET", "")
@@ -292,6 +343,7 @@ func TestLoadDefaultOpenAIResponseHeaderTimeoutUnlimited(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 0, cfg.Gateway.OpenAIResponseHeaderTimeout)
+	require.Equal(t, 30, cfg.Gateway.OpenAIAPIKeyStreamResponseHeaderTimeout)
 }
 
 func TestLoadOpenAIResponseHeaderTimeoutFromEnv(t *testing.T) {
@@ -301,6 +353,15 @@ func TestLoadOpenAIResponseHeaderTimeoutFromEnv(t *testing.T) {
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 1800, cfg.Gateway.OpenAIResponseHeaderTimeout)
+}
+
+func TestLoadOpenAIAPIKeyStreamResponseHeaderTimeoutFromEnv(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	t.Setenv("GATEWAY_OPENAI_APIKEY_STREAM_RESPONSE_HEADER_TIMEOUT", "12")
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, 12, cfg.Gateway.OpenAIAPIKeyStreamResponseHeaderTimeout)
 }
 
 func TestLoadImageNonstreamKeepaliveFromEnv(t *testing.T) {
@@ -1265,6 +1326,18 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "billing minimum balance reserve",
 			mutate:  func(c *Config) { c.Billing.MinimumBalanceReserve = -0.01 },
 			wantErr: "billing.minimum_balance_reserve",
+		},
+		{
+			name: "billing queue consumers exceed maximum",
+			mutate: func(c *Config) {
+				c.Billing.Queue.ConsumerCount = c.Billing.Queue.MaxConsumerCount + 1
+			},
+			wantErr: "billing.queue.consumer_count cannot exceed max_consumer_count",
+		},
+		{
+			name:    "billing queue retry delay positive",
+			mutate:  func(c *Config) { c.Billing.Queue.MaxRetryDelaySeconds = 0 },
+			wantErr: "billing.queue.max_retry_delay_seconds must be positive",
 		},
 		{
 			name:    "database max open conns",

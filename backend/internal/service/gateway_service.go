@@ -28,10 +28,12 @@ import (
 )
 
 const (
-	claudeAPIURL            = "https://api.anthropic.com/v1/messages?beta=true"
-	claudeAPICountTokensURL = "https://api.anthropic.com/v1/messages/count_tokens?beta=true"
-	stickySessionTTL        = time.Hour // 粘性会话TTL
-	defaultMaxLineSize      = 500 * 1024 * 1024
+	claudeAPIURL                     = "https://api.anthropic.com/v1/messages?beta=true"
+	claudeAPICountTokensURL          = "https://api.anthropic.com/v1/messages/count_tokens?beta=true"
+	stickySessionTTL                 = time.Hour // 粘性会话TTL
+	defaultMaxLineSize               = 40 * 1024 * 1024
+	openAIStreamPreOutputBufferLimit = 64 * 1024
+	upstreamSSEEventBufferLimit      = 8 * 1024 * 1024
 	// Canonical Claude Code banner. Keep it EXACT (no trailing whitespace/newlines)
 	// to match real Claude CLI traffic as closely as possible. When we need a visual
 	// separator between system blocks, we add "\n\n" at concatenation time.
@@ -647,6 +649,9 @@ func (e *sseStreamErrorEventError) Error() string { return "have error in stream
 // 由 handler 层在同账号重试全部用尽、切换账号时调用。
 func (s *GatewayService) TempUnscheduleRetryableError(ctx context.Context, accountID int64, failoverErr *UpstreamFailoverError) {
 	if failoverErr == nil || !failoverErr.RetryableOnSameAccount {
+		return
+	}
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
 		return
 	}
 	// 根据状态码选择封禁策略

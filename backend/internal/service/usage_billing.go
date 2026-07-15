@@ -18,9 +18,11 @@ type UsageBillingCommand struct {
 	APIKeyID           int64
 	RequestFingerprint string
 	RequestPayloadHash string
+	APIKeyAuthCacheKey string
 
 	UserID              int64
 	AccountID           int64
+	GroupID             int64
 	SubscriptionID      *int64
 	AccountType         string
 	Model               string
@@ -39,6 +41,9 @@ type UsageBillingCommand struct {
 	APIKeyQuotaCost     float64
 	APIKeyRateLimitCost float64
 	AccountQuotaCost    float64
+
+	QuotaPlatform         string
+	UserPlatformQuotaCost float64
 }
 
 func (c *UsageBillingCommand) Normalize() {
@@ -81,6 +86,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
+	if platform := strings.TrimSpace(c.QuotaPlatform); platform != "" || c.UserPlatformQuotaCost > 0 {
+		raw += fmt.Sprintf("|%s|%0.10f", platform, c.UserPlatformQuotaCost)
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -90,6 +98,14 @@ func HashUsageRequestPayload(payload []byte) string {
 		return ""
 	}
 	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:])
+}
+
+func HashAPIKeyAuthCacheKey(apiKey string) string {
+	if apiKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(apiKey))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -113,6 +129,7 @@ type AccountQuotaState struct {
 
 type UsageBillingApplyResult struct {
 	Applied              bool
+	Deferred             bool // true when repository owns Redis cache synchronization; callers must not apply cache deltas
 	APIKeyQuotaExhausted bool
 	NewBalance           *float64           // post-deduction balance (nil = no balance deduction)
 	BalanceOverdrafted   bool               // true when the sufficient-balance guard missed and debt was still recorded

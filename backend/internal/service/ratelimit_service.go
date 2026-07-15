@@ -32,6 +32,7 @@ type RateLimitService struct {
 	runtimeBlocker        AccountRuntimeBlocker
 	usageCacheMu          sync.RWMutex
 	usageCache            map[int64]*geminiUsageCacheEntry
+	usageCacheLastCleanup time.Time
 }
 
 type AccountRuntimeBlocker interface {
@@ -55,6 +56,11 @@ type geminiUsageCacheEntry struct {
 	cachedAt    time.Time
 	totals      GeminiUsageTotals
 }
+
+const (
+	geminiUsageCacheMaxEntries = 10000
+	geminiUsageCacheTrimBatch  = 1000
+)
 
 type geminiUsageTotalsBatchProvider interface {
 	GetGeminiUsageTotalsBatch(ctx context.Context, accountIDs []int64, startTime, endTime time.Time) (map[int64]GeminiUsageTotals, error)
@@ -313,6 +319,10 @@ func (s *RateLimitService) HandleUpstreamError(ctx context.Context, account *Acc
 					}
 					slog.Info("antigravity_401_force_refresh_marked", "account_id", authAccount.ID)
 				}
+			}
+			if !globalTempUnschedulableEnabled(ctx, s.settingService) {
+				shouldDisable = true
+				break
 			}
 			cooldownMinutes := s.cfg.RateLimit.OAuth401CooldownMinutes
 			if cooldownMinutes <= 0 {
@@ -712,8 +722,8 @@ func geminiUsedRequests(quota GeminiQuota, modelClass geminiModelClass, totals G
 }
 
 func (s *RateLimitService) getGeminiUsageTotals(accountID int64, windowStart, now time.Time) (GeminiUsageTotals, bool) {
-	s.usageCacheMu.RLock()
-	defer s.usageCacheMu.RUnlock()
+	s.usageCacheMu.Lock()
+	defer s.usageCacheMu.Unlock()
 
 	if s.usageCache == nil {
 		return GeminiUsageTotals{}, false
@@ -724,9 +734,11 @@ func (s *RateLimitService) getGeminiUsageTotals(accountID int64, windowStart, no
 		return GeminiUsageTotals{}, false
 	}
 	if !entry.windowStart.Equal(windowStart) {
+		delete(s.usageCache, accountID)
 		return GeminiUsageTotals{}, false
 	}
 	if now.Sub(entry.cachedAt) >= geminiPrecheckCacheTTL {
+		delete(s.usageCache, accountID)
 		return GeminiUsageTotals{}, false
 	}
 	return entry.totals, true
@@ -738,11 +750,41 @@ func (s *RateLimitService) setGeminiUsageTotals(accountID int64, windowStart, no
 	if s.usageCache == nil {
 		s.usageCache = make(map[int64]*geminiUsageCacheEntry)
 	}
+	if _, exists := s.usageCache[accountID]; !exists && len(s.usageCache) >= geminiUsageCacheMaxEntries {
+		if s.usageCacheLastCleanup.IsZero() || now.Sub(s.usageCacheLastCleanup) >= geminiPrecheckCacheTTL {
+			for cachedAccountID, entry := range s.usageCache {
+				if entry == nil || now.Sub(entry.cachedAt) >= geminiPrecheckCacheTTL {
+					delete(s.usageCache, cachedAccountID)
+				}
+			}
+			s.usageCacheLastCleanup = now
+		}
+		trimmed := 0
+		for len(s.usageCache) >= geminiUsageCacheMaxEntries-geminiUsageCacheTrimBatch {
+			for cachedAccountID := range s.usageCache {
+				delete(s.usageCache, cachedAccountID)
+				trimmed++
+				break
+			}
+			if trimmed >= geminiUsageCacheTrimBatch {
+				break
+			}
+		}
+	}
 	s.usageCache[accountID] = &geminiUsageCacheEntry{
 		windowStart: windowStart,
 		cachedAt:    now,
 		totals:      totals,
 	}
+}
+
+func (s *RateLimitService) DeleteAccountRuntimeState(accountID int64) {
+	if s == nil || accountID <= 0 {
+		return
+	}
+	s.usageCacheMu.Lock()
+	delete(s.usageCache, accountID)
+	s.usageCacheMu.Unlock()
 }
 
 // GeminiCooldown returns the fallback cooldown duration for Gemini 429s based on tier.
@@ -834,6 +876,9 @@ func (s *RateLimitService) handleOpenAI403(ctx context.Context, account *Account
 	if count >= openAI403DisableThreshold {
 		msg = fmt.Sprintf("%s | consecutive_403=%d/%d", msg, count, openAI403DisableThreshold)
 		s.handleAuthError(ctx, account, msg)
+		return true
+	}
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
 		return true
 	}
 
@@ -1844,6 +1889,12 @@ func hasNonEmptyMapValue(extra map[string]any, key string) bool {
 }
 
 func (s *RateLimitService) GetTempUnschedStatus(ctx context.Context, accountID int64) (*TempUnschedState, error) {
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
+		if s.tempUnschedCache != nil {
+			_ = s.tempUnschedCache.DeleteTempUnsched(ctx, accountID)
+		}
+		return nil, nil
+	}
 	now := time.Now().Unix()
 	if s.tempUnschedCache != nil {
 		state, err := s.tempUnschedCache.GetTempUnsched(ctx, accountID)
@@ -2070,6 +2121,9 @@ func (s *RateLimitService) tryTempUnschedulable(ctx context.Context, account *Ac
 	if account == nil {
 		return false
 	}
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
+		return false
+	}
 	if !account.IsTempUnschedulableEnabled() {
 		return false
 	}
@@ -2155,6 +2209,9 @@ func matchTempUnschedKeyword(bodyLower string, keywords []string) string {
 
 func (s *RateLimitService) triggerTempUnschedulable(ctx context.Context, account *Account, rule TempUnschedulableRule, ruleIndex int, statusCode int, matchedKeyword string, responseBody []byte) bool {
 	if account == nil {
+		return false
+	}
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
 		return false
 	}
 	if rule.DurationMinutes <= 0 {
@@ -2266,6 +2323,9 @@ func (s *RateLimitService) HandleStreamTimeout(ctx context.Context, account *Acc
 
 // triggerStreamTimeoutTempUnsched 触发流超时临时不可调度
 func (s *RateLimitService) triggerStreamTimeoutTempUnsched(ctx context.Context, account *Account, settings *StreamTimeoutSettings, model string) bool {
+	if !globalTempUnschedulableEnabled(ctx, s.settingService) {
+		return false
+	}
 	now := time.Now()
 	until := now.Add(time.Duration(settings.TempUnschedMinutes) * time.Minute)
 

@@ -76,6 +76,7 @@ type OpsRuntimeLogConfig struct {
 	Caller          bool           `json:"caller"`
 	StacktraceLevel string         `json:"stacktrace_level"`
 	RetentionDays   int            `json:"retention_days"`
+	RedisOnly       bool           `json:"redis_only"`
 	Source          string         `json:"source,omitempty"`
 	UpdatedAt       string         `json:"updated_at,omitempty"`
 	UpdatedByUserID int64          `json:"updated_by_user_id,omitempty"`
@@ -101,7 +102,9 @@ type OpsAdvancedSettings struct {
 	IgnoreInvalidApiKeyErrors       bool                                   `json:"ignore_invalid_api_key_errors"`
 	IgnoreInsufficientBalanceErrors bool                                   `json:"ignore_insufficient_balance_errors"`
 	DisplayOpenAITokenStats         bool                                   `json:"display_openai_token_stats"`
+	DisplayUserUsageStats           bool                                   `json:"display_user_usage_stats"`
 	DisplayAlertEvents              bool                                   `json:"display_alert_events"`
+	DisplaySystemLogs               bool                                   `json:"display_system_logs"`
 	AutoRefreshEnabled              bool                                   `json:"auto_refresh_enabled"`
 	AutoRefreshIntervalSec          int                                    `json:"auto_refresh_interval_seconds"`
 }
@@ -112,6 +115,11 @@ type OpsOpenAIAccountQuotaAutoPauseSettings struct {
 }
 
 type OpsDataRetentionSettings struct {
+	// UserRequestLogRetentionDays controls raw usage_logs retention. Cleanup is
+	// performed by DashboardAggregationService after request data is aggregated.
+	UserRequestLogRetentionDays int `json:"user_request_log_retention_days"`
+
+	// The remaining fields control ops-only datasets and the ops cleanup cron.
 	CleanupEnabled             bool   `json:"cleanup_enabled"`
 	CleanupSchedule            string `json:"cleanup_schedule"`
 	ErrorLogRetentionDays      int    `json:"error_log_retention_days"`

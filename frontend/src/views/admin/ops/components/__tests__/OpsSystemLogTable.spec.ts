@@ -59,6 +59,7 @@ const runtimeConfig = {
   caller: true,
   stacktrace_level: 'error',
   retention_days: 30,
+  redis_only: false,
 }
 
 const sinkHealth = {
@@ -106,6 +107,7 @@ describe('OpsSystemLogTable host support', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('api-node-1')
+    expect(wrapper.text()).toContain('admin.ops.systemLogs.redisOnly')
 
     const hostLabel = wrapper.findAll('label').find((label) => label.text().includes('admin.ops.systemLogs.host'))
     expect(hostLabel).toBeDefined()
@@ -124,12 +126,39 @@ describe('OpsSystemLogTable host support', () => {
     await flushPromises()
 
     expect(mockCleanupSystemLogs).toHaveBeenCalledWith(expect.objectContaining({ host: 'api-node-2' }))
+    expect(mockCleanupSystemLogs).toHaveBeenCalledWith(expect.objectContaining({ clear_all: false }))
+  })
+
+  it('shows clear-all action without explicit filters and sends an explicit safety flag', async () => {
+    const wrapper = mount(OpsSystemLogTable, {
+      global: {
+        stubs: {
+          Select: SelectStub,
+          Pagination: PaginationStub,
+        },
+      },
+    })
+    await flushPromises()
+
+    const cleanupButton = wrapper.findAll('button').find(
+      (button) => button.text() === 'admin.ops.systemLogs.cleanAll'
+    )
+    expect(cleanupButton).toBeDefined()
+    await cleanupButton!.trigger('click')
+    await flushPromises()
+
+    expect(window.confirm).toHaveBeenCalledWith('admin.ops.systemLogs.cleanupAllConfirm')
+    expect(mockCleanupSystemLogs).toHaveBeenCalledWith(expect.objectContaining({ clear_all: true }))
   })
 
   it.each([
     ['zh', zhLocale],
     ['en', enLocale],
-  ])('defines the Host translation for %s', (_name, locale) => {
+  ])('defines the system log translations for %s', (_name, locale) => {
     expect(locale.admin.ops.systemLogs.host).toBe('Host')
+    expect(locale.admin.ops.systemLogs.redisOnly).toBeTruthy()
+    expect(locale.admin.ops.systemLogs.redisOnlyHint).toBeTruthy()
+    expect(locale.admin.ops.systemLogs.cleanAll).toBeTruthy()
+    expect(locale.admin.ops.systemLogs.cleanupAllConfirm).toBeTruthy()
   })
 })
